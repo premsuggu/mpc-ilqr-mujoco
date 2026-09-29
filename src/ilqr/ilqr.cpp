@@ -481,12 +481,20 @@ inline Eigen::Vector3d computeTorsoZAxis(const Eigen::VectorXd& x) {
     );
 }
 
-// Capture point: CP = com_xy + 0.3 * base_vel_xy (DeepMind fixed constant, world frame)
-// x[nq+0], x[nq+1] = world-frame base linear velocity (MuJoCo convention)
-inline Eigen::Vector2d computeCapturePoint(const Eigen::VectorXd& x, const Eigen::Vector3d& p_com, int nq) {
+// Capture point: CP = com_xy + omega_0 * base_vel_xy, world frame.
+// x[nq+0], x[nq+1] = world-frame base linear velocity (MuJoCo convention).
+// omega_0 MUST be the same value symDerivatives::symBalanceResidual() uses for its own internal
+// capture-point term (derivatives_.getBalanceTimeConstant(), i.e. the configured
+// `balance_time_constant`, NOT a hardcoded literal) -- otherwise the numeric cost VALUE computed
+// here (used by the line search to accept/reject a step) and the ANALYTIC gradient/Hessian
+// computed from the cached symbolic function disagree on what the balance cost even measures.
+// This was previously hardcoded to 0.3 regardless of config, silently ignoring
+// `balance_time_constant: 0.2` in config_h1.yaml -- see docs/work-log.md Phase 20.
+inline Eigen::Vector2d computeCapturePoint(const Eigen::VectorXd& x, const Eigen::Vector3d& p_com, int nq,
+                                           double omega_0) {
     return Eigen::Vector2d(
-        p_com(0) + x(nq + 0) * 0.3,
-        p_com(1) + x(nq + 1) * 0.3
+        p_com(0) + x(nq + 0) * omega_0,
+        p_com(1) + x(nq + 1) * omega_0
     );
 }
 
@@ -508,7 +516,11 @@ inline double computeSfactor(double z_torso) {
     return z_torso / std::sqrt(z_torso * z_torso + 0.45 * 0.45) - 0.4;
 }
 
-// Compute support center from stance feet
+// Compute support center from stance feet.
+// NOTE: confirmed dead code (no call sites) as of docs/work-log.md Phase 22 -- if this is ever
+// revived, `t` here needs to be the ABSOLUTE simulation step, not a bare horizon-local index (see
+// iLQR::setGlobalTimeOffset()'s doc comment for why: isStance()/getEEReference() index directly
+// into the un-windowed reference/contact-schedule arrays).
 inline Eigen::Vector2d computeSupportCenter(const RobotUtils& robot, int t) {
     bool left_stance = robot.isStance(0, t);
     bool right_stance = robot.isStance(1, t);
@@ -578,14 +590,15 @@ double iLQR::computeTotalCost(const std::vector<Eigen::VectorXd>& x_traj,
         
         // Balance cost: S*(CP - PCP), DeepMind formula
         if (robot_.getBalanceWeight() > 0.0) {
-            bool left_stance = robot_.isStance(0, t);
-            bool right_stance = robot_.isStance(1, t);
-            
+            bool left_stance = robot_.isStance(0, t0_global_ + t);
+            bool right_stance = robot_.isStance(1, t0_global_ + t);
+
             if (left_stance || right_stance) {
                 double S = computeSfactor(x_traj[t](2));
                 if (S > 0.0) {
                     Eigen::Vector3d p_com = robot_.computeCoM(x_traj[t]);
-                    Eigen::Vector2d p_cp = computeCapturePoint(x_traj[t], p_com, robot_.nq());
+                    Eigen::Vector2d p_cp = computeCapturePoint(x_traj[t], p_com, robot_.nq(),
+                                                                derivatives_.getBalanceTimeConstant());
                     // Single-stance: both segment endpoints collapse to the stance foot.
                     // Uses the ACTUAL current foot position (computeEEPos), not the static
                     // reference trajectory's (getEEReference) -- see docs/work-log.md Phase 18:
@@ -658,14 +671,15 @@ double iLQR::computeTotalCost(const std::vector<Eigen::VectorXd>& x_traj,
     
     // Terminal balance cost: S*(CP - PCP)
     if (robot_.getBalanceWeight() > 0.0) {
-        bool left_stance = robot_.isStance(0, N_);
-        bool right_stance = robot_.isStance(1, N_);
+        bool left_stance = robot_.isStance(0, t0_global_ + N_);
+        bool right_stance = robot_.isStance(1, t0_global_ + N_);
         
         if (left_stance || right_stance) {
             double S = computeSfactor(x_traj[N_](2));
             if (S > 0.0) {
                 Eigen::Vector3d p_com = robot_.computeCoM(x_traj[N_]);
-                Eigen::Vector2d p_cp = computeCapturePoint(x_traj[N_], p_com, robot_.nq());
+                Eigen::Vector2d p_cp = computeCapturePoint(x_traj[N_], p_com, robot_.nq(),
+                                                            derivatives_.getBalanceTimeConstant());
                 Eigen::Vector2d foot_l = left_stance  ? robot_.computeEEPos(x_traj[N_], 0).head<2>()
                                                       : robot_.computeEEPos(x_traj[N_], 1).head<2>();
                 Eigen::Vector2d foot_r = right_stance ? robot_.computeEEPos(x_traj[N_], 1).head<2>()
@@ -750,13 +764,14 @@ void iLQR::computeCostBreakdown() {
                                                         getNormParams(norm_params_, "upright"));
     }
     if (robot_.getBalanceWeight() > 0.0) {
-        bool left_stance = robot_.isStance(0, t);
-        bool right_stance = robot_.isStance(1, t);
+        bool left_stance = robot_.isStance(0, t0_global_ + t);
+        bool right_stance = robot_.isStance(1, t0_global_ + t);
         if (left_stance || right_stance) {
             double S = computeSfactor(xbar_[t](2));
             if (S > 0.0) {
                 Eigen::Vector3d p_com = robot_.computeCoM(xbar_[t]);
-                Eigen::Vector2d p_cp = computeCapturePoint(xbar_[t], p_com, robot_.nq());
+                Eigen::Vector2d p_cp = computeCapturePoint(xbar_[t], p_com, robot_.nq(),
+                                                            derivatives_.getBalanceTimeConstant());
                 Eigen::Vector2d foot_l = left_stance  ? robot_.computeEEPos(xbar_[t], 0).head<2>()
                                                       : robot_.computeEEPos(xbar_[t], 1).head<2>();
                 Eigen::Vector2d foot_r = right_stance ? robot_.computeEEPos(xbar_[t], 1).head<2>()
@@ -1076,8 +1091,8 @@ void iLQR::addBalanceCostDerivatives(int t) {
     const double w_balance = robot_.getBalanceWeight();
     if (w_balance <= 0.0) return;
     
-    bool left_stance  = robot_.isStance(0, t);  // ee_idx=0 is left foot
-    bool right_stance = robot_.isStance(1, t);  // ee_idx=1 is right foot
+    bool left_stance  = robot_.isStance(0, t0_global_ + t);  // ee_idx=0 is left foot
+    bool right_stance = robot_.isStance(1, t0_global_ + t);  // ee_idx=1 is right foot
     if (!left_stance && !right_stance) return;  // aerial phase
     
     // Standing factor S: gates balance cost (DeepMind walk.cc formula)
@@ -1086,7 +1101,8 @@ void iLQR::addBalanceCostDerivatives(int t) {
     
     // Capture point: com_xy + 0.3 * base_vel_xy (world frame, MuJoCo x[nq+0/1])
     Eigen::Vector3d p_com = robot_.computeCoM(xbar_[t]);
-    Eigen::Vector2d p_cp = computeCapturePoint(xbar_[t], p_com, robot_.nq());
+    Eigen::Vector2d p_cp = computeCapturePoint(xbar_[t], p_com, robot_.nq(),
+                                                derivatives_.getBalanceTimeConstant());
     
     // Projected capture point onto foot segment (single-stance: both endpoints = stance foot).
     // Actual current foot position (computeEEPos), not the static reference (getEEReference) --

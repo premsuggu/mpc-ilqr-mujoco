@@ -38,6 +38,21 @@ public:
     void setGravity(double g) { derivatives_.setGravity(g); }
     void setBalanceTimeConstant(double omega) { derivatives_.setBalanceTimeConstant(omega); }
     /**
+     * @brief Set the current absolute simulation step, for indexing the (unwindowed)
+     * contact schedule from stance-gated cost terms (balance, etc).
+     *
+     * The horizon-local time index `t` used throughout this class's cost functions (0..N_-1/N_)
+     * is NOT the same as the absolute simulation step: x_ref_/u_ref_/height_ref_ are pre-windowed
+     * per MPC step (via RobotUtils::getReferenceWindow(t_idx_, N_, ...)) so index `t` already means
+     * "t_idx_ + t" for those -- but RobotUtils::isStance(ee_idx, t) indexes directly into the full,
+     * un-windowed contact schedule with whatever `t` it's given. Every call site must therefore add
+     * this offset itself (t0_global_ + t) rather than passing the local `t` alone -- previously none
+     * did, so every solve() queried contact_schedule_[0..N_-1] regardless of the actual simulation
+     * time, i.e. stance detection was frozen at the start of the reference for the entire run after
+     * the first few steps. See docs/work-log.md Phase 22. MPC::stepOnce() calls this once per step.
+     */
+    void setGlobalTimeOffset(int t0) { t0_global_ = t0; }
+    /**
      * @brief Set norm parameters for all cost terms
      * @param norm_params Map of cost term names to their norm configurations
      */
@@ -90,6 +105,7 @@ private:
     derivatives::symDerivatives derivatives_;  // Symbolic derivatives system
     int N_;      // Horizon length
     double dt_;
+    int t0_global_ = 0;  // Current absolute simulation step; see setGlobalTimeOffset() above
 
     // Regularization and options
     double reg_lambda_;

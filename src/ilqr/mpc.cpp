@@ -45,6 +45,10 @@ bool MPC::stepOnce(const Eigen::VectorXd& x_measured, Eigen::VectorXd& u_apply) 
         auto t_extract_start = std::chrono::steady_clock::now();
 #endif
         extractReferenceWindow();
+        // Contact schedule is indexed directly (not pre-windowed like x_ref/u_ref/height_ref
+        // above) -- iLQR needs to know the current absolute step to offset it correctly. See
+        // iLQR::setGlobalTimeOffset()'s doc comment and docs/work-log.md Phase 22.
+        ilqr_.setGlobalTimeOffset(t_idx_);
 #ifdef ENABLE_PROFILING
         auto t_extract_end = std::chrono::steady_clock::now();
         prof_data["MPC_extractReference"].times.push_back(
