@@ -80,6 +80,9 @@ public:
     const std::vector<Eigen::MatrixXd>& gainsK() const { return prev_K_; }
     double getLastSolveCost() const { return last_solve_cost_; }
 
+    // Per-cost-term breakdown for the step just applied (see iLQR::costBreakdown() for keys)
+    const std::map<std::string, double>& getCostBreakdown() const { return ilqr_.costBreakdown(); }
+
     // Trajectory access for logging
     void getNominalTrajectory(std::vector<Eigen::VectorXd>& x_traj,
                               std::vector<Eigen::VectorXd>& u_traj) const;
@@ -113,6 +116,7 @@ private:
     std::string trajectory_base_path_;
     std::ofstream q_optimal_file_;
     std::ofstream u_optimal_file_;
+    std::ofstream cost_breakdown_file_;  // per-term cost breakdown, opened/closed alongside the above
 
     // Helper functions
     void extractReferenceWindow();

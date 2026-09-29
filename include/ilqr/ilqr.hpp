@@ -65,6 +65,18 @@ public:
     const std::vector<Eigen::MatrixXd>& gainsK() const { return K_; }
     const std::vector<Eigen::VectorXd>& gainsKff() const { return kff_; }
 
+    /**
+     * @brief Per-cost-term scalar breakdown for the step actually applied (xbar_[0]/ubar_[0]),
+     * recomputed at the end of every solve() call. Keys match the terms summed in
+     * computeTotalCost() at t=0: "posture", "control", "height", "velocity", "upright",
+     * "balance", "pelvis_feet", "walk". A term is present only if its weight is > 0 that step.
+     * NOTE: "joint_vel" is NOT included here because it is not included in computeTotalCost()
+     * either (its gradient/Hessian affect the backward pass, but its scalar cost never
+     * participates in the line-search accept/reject comparison — a pre-existing inconsistency,
+     * not something this getter papers over).
+     */
+    const std::map<std::string, double>& costBreakdown() const { return cost_breakdown_; }
+
     // Reference-aware initialization for better cold start
     void initializeWithReference(const Eigen::VectorXd& x0,
                                 const std::vector<Eigen::VectorXd>& x_ref,
@@ -99,6 +111,10 @@ private:
     
     // Cost norm configurations
     std::map<std::string, ilqr::NormParams> norm_params_;
+
+    // Per-term scalar cost breakdown for xbar_[0]/ubar_[0], refreshed at the end of solve()
+    std::map<std::string, double> cost_breakdown_;
+    void computeCostBreakdown();
 
     // Nominal trajectories
     std::vector<Eigen::VectorXd> xbar_, ubar_;

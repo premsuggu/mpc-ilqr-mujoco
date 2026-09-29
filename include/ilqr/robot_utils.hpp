@@ -45,8 +45,17 @@ public:
     void setControl(const Eigen::VectorXd& u);
     void step();
 
-    // Forward dynamics (single step)
-    void rolloutOneStep(const Eigen::VectorXd& x, const Eigen::VectorXd& u, 
+    // Seed the rollout scratch buffer (data_temp_) from the live simulation state ONCE,
+    // before starting a fresh multi-step rollout (nominal or a line-search candidate).
+    // Call this once per rollout; then call rolloutOneStep() repeatedly for t=0..N-1 so
+    // MuJoCo's contact/constraint-solver warm-start (qacc_warmstart etc.) carries continuity
+    // across the timesteps of that same rollout instead of being reset every step.
+    void beginRollout();
+
+    // Forward dynamics (single step). Operates on data_temp_ as left by the previous call
+    // (beginRollout() or a prior rolloutOneStep() in the same rollout) — does NOT reset it
+    // from the live data_ itself; call beginRollout() first to start a new rollout.
+    void rolloutOneStep(const Eigen::VectorXd& x, const Eigen::VectorXd& u,
                         Eigen::VectorXd& x_next);
 
     // Finite difference linearization
@@ -144,6 +153,8 @@ private:
     mjModel* model_;
     mjData* data_;
     mjData* data_temp_;  // For finite difference computations
+    mjData* data_fd_;      // Frozen warm-started seed (x,u) for linearizeDynamicsFD's perturbations
+    mjData* data_fd_work_; // Per-perturbation working copy, reset from data_fd_ before each step
 
     // Dimensions
     int nx_, nu_;  // State and control dimensions

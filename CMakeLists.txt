@@ -127,6 +127,44 @@ if(NOT MSVC)
     target_compile_options(nlp_mpc PRIVATE -O3)
 endif()
 
+# Unit test: RobotUtils::linearizeDynamicsFD dimension/correctness regression guard
+# (see tests/ilqr/test_linearize_fd.cpp). Only depends on MuJoCo + Eigen, unlike the main
+# executables, since RobotUtils itself has no Pinocchio/CasADi dependency.
+option(BUILD_TESTS "Build unit tests under tests/" ON)
+if(BUILD_TESTS)
+    add_executable(test_linearize_fd
+        src/ilqr/robot_utils.cpp
+        tests/ilqr/test_linearize_fd.cpp
+    )
+    target_link_libraries(test_linearize_fd mujoco)
+    if(UNIX AND NOT APPLE)
+        target_compile_options(test_linearize_fd PRIVATE -fvisibility=default)
+        target_link_options(test_linearize_fd PRIVATE -Wl,--no-as-needed)
+        target_link_libraries(test_linearize_fd GL pthread dl)
+    endif()
+
+    # Unit test: symDerivatives::UprightGrad quaternion-block correctness (see
+    # tests/ilqr/test_upright_gradient.cpp and docs/work-log.md Phase 19). Needs Pinocchio/CasADi
+    # (symDerivatives' actual dependencies), unlike test_linearize_fd.
+    add_executable(test_upright_gradient
+        src/ilqr/derivatives.cpp
+        src/ilqr/cost.cpp
+        src/ilqr/norm.cpp
+        tests/ilqr/test_upright_gradient.cpp
+    )
+    target_link_libraries(test_upright_gradient
+        pinocchio_default
+        pinocchio_parsers
+        pinocchio_casadi
+        casadi
+    )
+    if(UNIX AND NOT APPLE)
+        target_compile_options(test_upright_gradient PRIVATE -fvisibility=default)
+        target_link_options(test_upright_gradient PRIVATE -Wl,--no-as-needed)
+        target_link_libraries(test_upright_gradient GL pthread dl urdfdom_model urdfdom_world console_bridge)
+    endif()
+endif()
+
 # Optional profiling flag (OFF by default for zero overhead)
 option(ENABLE_PROFILING "Enable performance profiling" OFF)
 if(ENABLE_PROFILING)

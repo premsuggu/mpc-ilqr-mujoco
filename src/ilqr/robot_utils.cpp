@@ -12,8 +12,8 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-RobotUtils::RobotUtils() 
-    : model_(nullptr), data_(nullptr), data_temp_(nullptr),
+RobotUtils::RobotUtils()
+    : model_(nullptr), data_(nullptr), data_temp_(nullptr), data_fd_(nullptr), data_fd_work_(nullptr),
       nx_(0), nu_(0), dt_(0.01), w_height_(0.0), w_vel_(0.0), w_joint_vel_(0.0),
       w_joint_limits_(500.0), w_control_limits_(1000.0), w_upright_(0.0), w_balance_(0.0),
       w_pelvis_feet_(0.0), w_walk_(0.0), speed_goal_(0.0),
@@ -115,6 +115,8 @@ void RobotUtils::logQaccInstabilityIfAny(const mjData* source_data, const char* 
 
 RobotUtils::~RobotUtils() {
     if (data_temp_) mj_deleteData(data_temp_);
+    if (data_fd_) mj_deleteData(data_fd_);
+    if (data_fd_work_) mj_deleteData(data_fd_work_);
     if (data_) mj_deleteData(data_);
     if (model_) mj_deleteModel(model_);
 }
@@ -132,7 +134,9 @@ bool RobotUtils::loadModel(const std::string& xml_path,
     // Set up simulation data
     data_ = mj_makeData(model_);
     data_temp_ = mj_makeData(model_);
-    if (!data_ || !data_temp_) {
+    data_fd_ = mj_makeData(model_);
+    data_fd_work_ = mj_makeData(model_);
+    if (!data_ || !data_temp_ || !data_fd_ || !data_fd_work_) {
         std::cerr << "Failed to create MuJoCo data structures" << std::endl;
         return false;
     }
@@ -228,12 +232,22 @@ void RobotUtils::step() {
     logQaccInstabilityIfAny(data_, "step");
 }
 
-// Predict the next state given x and u, using a separate data buffer
+// Seed data_temp_ from the live data_ once, at the start of a fresh multi-step rollout.
+// Must be called before the first rolloutOneStep() of a rollout (nominal or line-search
+// candidate) — NOT before every timestep, so qacc_warmstart/contact-solver state carries
+// continuity across t=0..N-1 of that rollout instead of being reset from the live state
+// every step (which previously made even tiny control perturbations produce numerically
+// chaotic rollouts, since MuJoCo's contact solver depends on warm-start continuity).
+void RobotUtils::beginRollout() {
+    if (!model_ || !data_ || !data_temp_) return;
+    mj_copyData(data_temp_, model_, data_);
+}
+
+// Predict the next state given x and u, continuing from whatever data_temp_ was left at by
+// the previous call (beginRollout(), or a prior rolloutOneStep() in the same rollout).
 void RobotUtils::rolloutOneStep(const Eigen::VectorXd& x, const Eigen::VectorXd& u,
                                Eigen::VectorXd& x_next) {
     if (!model_ || !data_temp_) return;
-    // Save current state, do prediction in temp buffer
-    mj_copyData(data_temp_, model_, data_);
     unpackStateToData(x, data_temp_);
     unpackControlToData(u, data_temp_);
     mj_forward(model_, data_temp_);
@@ -248,43 +262,87 @@ void RobotUtils::rolloutOneStep(const Eigen::VectorXd& x, const Eigen::VectorXd&
 void RobotUtils::linearizeDynamicsFD(const Eigen::VectorXd& x, const Eigen::VectorXd& u,
                                      Eigen::MatrixXd& A, Eigen::MatrixXd& B,
                                      double eps) {
-    if (!model_ || !data_ || !data_temp_) return;
-    
+    if (!model_ || !data_ || !data_temp_ || !data_fd_ || !data_fd_work_) return;
+
     // Use configured FD tolerance (DeepMind MJPC: 1e-6)
     if (eps <= 0.0) {
         eps = fd_tolerance_;
     }
-    
+
     A.resize(nx_, nx_);
     B.resize(nx_, nu_);
-    
-    // Save original state
+
+    // data_ is used as scratch below; save/restore the caller-visible state around it.
     mj_copyData(data_temp_, model_, data_);
-    
-    // Set state and control in mjData
+
+    // Seed at (x,u) once: gives a good qacc_warmstart for the perturbed evaluations below,
+    // and keeps the existing instability-diagnostic call site.
     unpackStateToData(x, data_);
     unpackControlToData(u, data_);
-    
-    // Compute forward dynamics at current state
     mj_forward(model_, data_);
     logQaccInstabilityIfAny(data_, "linearize_mj_forward");
-    
-    // Use MuJoCo's built-in finite difference function (DeepMind MJPC approach)
-    // This properly handles quaternions and is more efficient than manual loops
-    std::vector<double> A_flat(nx_ * nx_);
-    std::vector<double> B_flat(nx_ * nu_);
-    
-    // Call mjd_transitionFD with configured FD mode
-    // fd_mode_: 1 = centered differences, 0 = forward differences
-    mjd_transitionFD(model_, data_, eps, static_cast<mjtByte>(fd_mode_),
-                     A_flat.data(), B_flat.data(), 
-                     nullptr, nullptr);  // C, D not needed (sensor derivatives)
-    
-    // Map MuJoCo's column-major arrays to Eigen matrices (also column-major by default)
-    A = Eigen::Map<Eigen::MatrixXd>(A_flat.data(), nx_, nx_);
-    B = Eigen::Map<Eigen::MatrixXd>(B_flat.data(), nx_, nu_);
-    
-    // Restore original state
+    mj_copyData(data_fd_, model_, data_);
+
+    // Manual finite-difference Jacobian, taken directly in this codebase's own raw (nq+nv)
+    // state embedding (qpos stacked on qvel, quaternion components differenced componentwise) --
+    // NOT MuJoCo's native mjd_transitionFD convention, whose required output size is
+    // (2*nv+na) x (2*nv+na), a *tangent*-space representation that differs from (nq+nv) x (nq+nv)
+    // whenever a floating-base quaternion joint is present (nq != nv). Reading that tangent-space
+    // output back as if it were sized (nq+nv) x (nq+nv) silently misaligns every column past the
+    // first and corrupts the whole Jacobian -- this was the root cause of the standing/T-pose
+    // "no improving direction" / Quu-explosion bug documented in docs/work-log.md. Doing the FD
+    // manually in the raw embedding keeps A/B consistent with how the rest of this codebase
+    // already treats the state everywhere else (cost gradients, x_err, the K*dx feedback term).
+    //
+    // Every perturbed evaluation below resets data_fd_work_ from the SAME frozen, warm-started
+    // seed (data_fd_) rather than carrying qacc_warmstart forward between perturbations -- this
+    // mirrors what MuJoCo's own mjd_transitionFD does internally, and avoids solver-path-dependent
+    // noise from the contact/friction-cone solver landing on slightly different local solutions
+    // for each successive perturbation.
+    const bool centered = (fd_mode_ != 0);
+    auto evalTransition = [&](const Eigen::VectorXd& xp, const Eigen::VectorXd& up,
+                              Eigen::VectorXd& xn) {
+        mj_copyData(data_fd_work_, model_, data_fd_);
+        unpackStateToData(xp, data_fd_work_);
+        unpackControlToData(up, data_fd_work_);
+        mj_forward(model_, data_fd_work_);
+        mj_step(model_, data_fd_work_);
+        packStateFromData(xn, data_fd_work_);
+    };
+
+    Eigen::VectorXd x_next0(nx_);
+    evalTransition(x, u, x_next0);
+
+    Eigen::VectorXd x_next_plus(nx_), x_next_minus(nx_);
+    Eigen::VectorXd x_pert = x;
+    for (int i = 0; i < nx_; ++i) {
+        x_pert(i) = x(i) + eps;
+        evalTransition(x_pert, u, x_next_plus);
+        if (centered) {
+            x_pert(i) = x(i) - eps;
+            evalTransition(x_pert, u, x_next_minus);
+            A.col(i) = (x_next_plus - x_next_minus) / (2.0 * eps);
+        } else {
+            A.col(i) = (x_next_plus - x_next0) / eps;
+        }
+        x_pert(i) = x(i);  // restore before perturbing the next component
+    }
+
+    Eigen::VectorXd u_pert = u;
+    for (int j = 0; j < nu_; ++j) {
+        u_pert(j) = u(j) + eps;
+        evalTransition(x, u_pert, x_next_plus);
+        if (centered) {
+            u_pert(j) = u(j) - eps;
+            evalTransition(x, u_pert, x_next_minus);
+            B.col(j) = (x_next_plus - x_next_minus) / (2.0 * eps);
+        } else {
+            B.col(j) = (x_next_plus - x_next0) / eps;
+        }
+        u_pert(j) = u(j);  // restore before perturbing the next component
+    }
+
+    // Restore caller-visible state
     mj_copyData(data_, model_, data_temp_);
 }
 

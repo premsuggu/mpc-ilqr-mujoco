@@ -25,6 +25,52 @@ Eigen::VectorXd convertMuJoCoToPinocchio(const Eigen::VectorXd& mujoco_state, in
     return pinocchio_state;
 }
 
+// Inverse of the quaternion-block permutation above, applied to a GRADIENT (not a state) w.r.t.
+// the Pinocchio-ordered state. Every symbolic cost function here differentiates w.r.t. an x_sym_
+// that represents the state in Pinocchio's [qx,qy,qz,qw] quaternion convention (since the input
+// was converted via convertMuJoCoToPinocchio before being fed into CasADi's gradient/Hessian).
+// The resulting gradient's components are indexed the same way -- i.e. gradient(3) is
+// d(cost)/d(pinocchio_qx), NOT d(cost)/d(mujoco_qw) -- so it must be permuted back before it can
+// be added into lx_/lxx_, which are indexed in MuJoCo's raw [qw,qx,qy,qz] state ordering
+// everywhere else in this codebase. Every Grad/Hess function below that calls
+// convertMuJoCoToPinocchio on its input MUST call this (or its Hessian counterpart) on its output
+// before returning -- previously none of them did, silently corrupting the quaternion block
+// (indices 3-6) of every orientation-dependent cost's gradient/Hessian. See docs/work-log.md
+// Phase 19 and tests/ilqr/test_upright_gradient.cpp, which measures a ~10 (not ~1e-10) magnitude
+// discrepancy against a finite-difference reference without this fix.
+Eigen::VectorXd convertPinocchioGradientToMuJoCo(const Eigen::VectorXd& grad_pinocchio, int nq) {
+    Eigen::VectorXd grad_mujoco = grad_pinocchio;
+    if (nq >= 7) {
+        grad_mujoco(3) = grad_pinocchio(6);  // d/d(muj_qw) = d/d(pin_qw), stored at pin index 6
+        grad_mujoco(4) = grad_pinocchio(3);  // d/d(muj_qx) = d/d(pin_qx), stored at pin index 3
+        grad_mujoco(5) = grad_pinocchio(4);  // d/d(muj_qy) = d/d(pin_qy), stored at pin index 4
+        grad_mujoco(6) = grad_pinocchio(5);  // d/d(muj_qz) = d/d(pin_qz), stored at pin index 5
+    }
+    return grad_mujoco;
+}
+
+// Same idea as convertPinocchioGradientToMuJoCo, but for a Hessian: both the row and column
+// indexed by the quaternion block need the same permutation (a Hessian is bilinear in the state).
+Eigen::MatrixXd convertPinocchioHessianToMuJoCo(const Eigen::MatrixXd& hess_pinocchio, int nq) {
+    if (nq < 7) return hess_pinocchio;
+    // pin index -> muj index, for the quaternion block only (identity elsewhere)
+    const int pin_to_muj[7] = {0, 1, 2, 4, 5, 6, 3};  // pin(3,4,5,6) = qx,qy,qz,qw -> muj(4,5,6,3)
+    int n = hess_pinocchio.rows();
+    Eigen::MatrixXd hess_mujoco = hess_pinocchio;
+    for (int i = 3; i <= 6; ++i) {
+        for (int j = 0; j < n; ++j) {
+            hess_mujoco(pin_to_muj[i], j) = hess_pinocchio(i, j);
+        }
+    }
+    Eigen::MatrixXd tmp = hess_mujoco;
+    for (int i = 0; i < n; ++i) {
+        for (int j = 3; j <= 6; ++j) {
+            hess_mujoco(i, pin_to_muj[j]) = tmp(i, j);
+        }
+    }
+    return hess_mujoco;
+}
+
 symDerivatives::symDerivatives(const std::string& model_path, bool floating_base) {
     // Detect file type by extension
     bool is_mjcf = (model_path.size() >= 4 && 
@@ -211,8 +257,8 @@ Eigen::VectorXd symDerivatives::HeightGrad(const Eigen::VectorXd& x,
     for (int i = 0; i < nx; i++) {
         gradient(i) = double(grad_dm(i));
     }
-    
-    return gradient;
+
+    return convertPinocchioGradientToMuJoCo(gradient, model_.nq);
 }
 
 Eigen::MatrixXd symDerivatives::HeightHess(const Eigen::VectorXd& x,
@@ -244,8 +290,8 @@ Eigen::MatrixXd symDerivatives::HeightHess(const Eigen::VectorXd& x,
             hessian(i, j) = double(hess_dm(i, j));
         }
     }
-    
-    return hessian;
+
+    return convertPinocchioHessianToMuJoCo(hessian, model_.nq);
 }
 
 Eigen::VectorXd symDerivatives::VelocityGrad(const Eigen::VectorXd& x,
@@ -370,7 +416,8 @@ Eigen::VectorXd symDerivatives::UprightGrad(const Eigen::VectorXd& x, double w_u
     
     // Convert back to Eigen
     std::vector<double> grad_vec = grad_dm.get_elements();
-    return Eigen::Map<Eigen::VectorXd>(grad_vec.data(), grad_vec.size());
+    Eigen::VectorXd gradient = Eigen::Map<Eigen::VectorXd>(grad_vec.data(), grad_vec.size());
+    return convertPinocchioGradientToMuJoCo(gradient, model_.nq);
 }
 
 Eigen::MatrixXd symDerivatives::UprightHess(const Eigen::VectorXd& x, double w_upright) {
@@ -392,9 +439,10 @@ Eigen::MatrixXd symDerivatives::UprightHess(const Eigen::VectorXd& x, double w_u
     // Convert back to Eigen
     std::vector<double> hess_vec = hess_dm.get_elements();
     Eigen::MatrixXd hess = Eigen::Map<Eigen::MatrixXd>(hess_vec.data(), nx_, nx_);
-    
+
     // Ensure symmetry (CasADi Hessian should already be symmetric)
-    return 0.5 * (hess + hess.transpose());
+    hess = 0.5 * (hess + hess.transpose());
+    return convertPinocchioHessianToMuJoCo(hess, model_.nq);
 }
 
 
@@ -581,7 +629,8 @@ Eigen::VectorXd symDerivatives::BalanceGrad(const Eigen::VectorXd& x,
     
     // Convert back to Eigen
     std::vector<double> grad_vec = grad_dm.get_elements();
-    return Eigen::Map<Eigen::VectorXd>(grad_vec.data(), grad_vec.size());
+    Eigen::VectorXd gradient = Eigen::Map<Eigen::VectorXd>(grad_vec.data(), grad_vec.size());
+    return convertPinocchioGradientToMuJoCo(gradient, model_.nq);
 }
 
 Eigen::MatrixXd symDerivatives::BalanceHess(const Eigen::VectorXd& x,
@@ -611,9 +660,10 @@ Eigen::MatrixXd symDerivatives::BalanceHess(const Eigen::VectorXd& x,
     // Convert back to Eigen
     std::vector<double> hess_vec = hess_dm.get_elements();
     Eigen::MatrixXd hess = Eigen::Map<Eigen::MatrixXd>(hess_vec.data(), nx_, nx_);
-    
+
     // Ensure symmetry
-    return 0.5 * (hess + hess.transpose());
+    hess = 0.5 * (hess + hess.transpose());
+    return convertPinocchioHessianToMuJoCo(hess, model_.nq);
 }
 
 void symDerivatives::setPelvisFeetBodyNames(const std::string& pelvis,
@@ -699,7 +749,8 @@ Eigen::VectorXd symDerivatives::PelvisFeetGrad(const Eigen::VectorXd& x, double 
     ::casadi::DM w_dm = ::casadi::DM(w);
     ::casadi::DM grad_dm = pelvis_feet_grad_fn_(::casadi::DMVector{x_dm, w_dm})[0];
     std::vector<double> grad_vec = grad_dm.get_elements();
-    return Eigen::Map<Eigen::VectorXd>(grad_vec.data(), grad_vec.size());
+    Eigen::VectorXd gradient = Eigen::Map<Eigen::VectorXd>(grad_vec.data(), grad_vec.size());
+    return convertPinocchioGradientToMuJoCo(gradient, model_.nq);
 }
 
 Eigen::MatrixXd symDerivatives::PelvisFeetHess(const Eigen::VectorXd& x, double w) {
@@ -715,7 +766,8 @@ Eigen::MatrixXd symDerivatives::PelvisFeetHess(const Eigen::VectorXd& x, double 
     ::casadi::DM hess_dm = pelvis_feet_hess_fn_(::casadi::DMVector{x_dm, w_dm})[0];
     std::vector<double> hess_vec = hess_dm.get_elements();
     Eigen::MatrixXd hess = Eigen::Map<Eigen::MatrixXd>(hess_vec.data(), nx_, nx_);
-    return 0.5 * (hess + hess.transpose());
+    hess = 0.5 * (hess + hess.transpose());
+    return convertPinocchioHessianToMuJoCo(hess, model_.nq);
 }
 
 // ============================================================
@@ -825,7 +877,8 @@ Eigen::VectorXd symDerivatives::WalkGrad(const Eigen::VectorXd& x,
     ::casadi::DM grad_dm = walk_grad_fn_(::casadi::DMVector{
         ::casadi::DM(x_vec), ::casadi::DM(w), ::casadi::DM(S), ::casadi::DM(speed_goal)})[0];
     std::vector<double> v = grad_dm.get_elements();
-    return Eigen::Map<Eigen::VectorXd>(v.data(), v.size());
+    Eigen::VectorXd gradient = Eigen::Map<Eigen::VectorXd>(v.data(), v.size());
+    return convertPinocchioGradientToMuJoCo(gradient, model_.nq);
 }
 
 Eigen::MatrixXd symDerivatives::WalkHess(const Eigen::VectorXd& x,
@@ -841,7 +894,8 @@ Eigen::MatrixXd symDerivatives::WalkHess(const Eigen::VectorXd& x,
         ::casadi::DM(x_vec), ::casadi::DM(w), ::casadi::DM(S), ::casadi::DM(speed_goal)})[0];
     std::vector<double> v = hess_dm.get_elements();
     Eigen::MatrixXd hess = Eigen::Map<Eigen::MatrixXd>(v.data(), nx_, nx_);
-    return 0.5 * (hess + hess.transpose());
+    hess = 0.5 * (hess + hess.transpose());
+    return convertPinocchioHessianToMuJoCo(hess, model_.nq);
 }
 
 } // namespace derivatives

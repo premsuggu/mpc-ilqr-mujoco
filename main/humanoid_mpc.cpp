@@ -210,6 +210,12 @@ void runSimulation(RobotUtils& robot, MPC& mpc, const Config& config, RerunLogge
     auto start_time = std::chrono::high_resolution_clock::now();
     int physics_steps_per_mpc = static_cast<int>(config.mpc.dt / config.mpc.physics_dt);
 
+    // Consecutive-failure counter (see docs/work-log.md Phase 17): a single MPC::stepOnce()
+    // failure is not itself evidence of a genuine, unrecoverable divergence -- only a run of
+    // them in a row is. Reset on any success; abort the sim only after several in a row.
+    const int kMaxConsecutiveFailures = 5;
+    int consecutive_failures = 0;
+
     for (int step = 0; step < config.mpc.sim_steps; ++step) {
         Eigen::VectorXd x_current(robot.nx());
         robot.getState(x_current);
@@ -286,12 +292,20 @@ void runSimulation(RobotUtils& robot, MPC& mpc, const Config& config, RerunLogge
         #endif
 
         if (!success) {
-            std::cerr << "MPC failed at step " << step << ", using gravity compensation." << std::endl;
+            ++consecutive_failures;
+            std::cerr << "MPC failed at step " << step << " (" << consecutive_failures
+                      << " consecutive), using gravity compensation." << std::endl;
             mj_forward(robot.model(), robot.data());
             for (int i = 0; i < robot.nu(); ++i) {
                 u_apply(i) = robot.data()->qfrc_bias[i + 6];
             }
-            if (step > 15) break;
+            if (step > 15 && consecutive_failures >= kMaxConsecutiveFailures) {
+                std::cerr << kMaxConsecutiveFailures << " consecutive MPC failures, breaking."
+                          << std::endl;
+                break;
+            }
+        } else {
+            consecutive_failures = 0;
         }
 
         if (!u_apply.allFinite()) {

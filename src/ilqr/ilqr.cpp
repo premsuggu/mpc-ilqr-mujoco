@@ -1,7 +1,9 @@
 #include "ilqr/ilqr.hpp"
 #include "ilqr/cost.hpp"
 #include <iostream>
+#include <iomanip>
 #include <chrono>
+#include <cmath>
 
 #ifdef ENABLE_PROFILING
 #include <map>
@@ -99,6 +101,7 @@ void iLQR::initializeWithReference(const Eigen::VectorXd& x0,
         for (int t = 0; t < N_ - 1; ++t) {
             xbar_[t + 1] = (*prev_xbar)[t + 2];
         }
+        robot_.beginRollout();
         robot_.rolloutOneStep(xbar_[N_ - 1], ubar_[N_ - 1], xbar_[N_]);
         
     } else {
@@ -132,6 +135,7 @@ void iLQR::initializeWithReference(const Eigen::VectorXd& x0,
         }
         
         // Forward rollout to ensure consistent trajectory
+        robot_.beginRollout();
         for (int t = 0; t < N_; ++t) {
             robot_.rolloutOneStep(xbar_[t], ubar_[t], xbar_[t + 1]);
         }
@@ -140,6 +144,7 @@ void iLQR::initializeWithReference(const Eigen::VectorXd& x0,
 
 void iLQR::forwardRolloutNominal() {
     // Roll out trajectory using current controls
+    robot_.beginRollout();
     for (int t = 0; t < N_; ++t) {
         robot_.rolloutOneStep(xbar_[t], ubar_[t], xbar_[t + 1]);
     }
@@ -330,7 +335,25 @@ void iLQR::backwardPass() {
             std::cerr << "  This indicates numerical instability (ill-conditioned Quu)" << std::endl;
             throw std::runtime_error("Backward pass failed: non-finite gains at t=" + std::to_string(t));
         }
-        
+
+        // TEMPORARY root-cause probe (investigation only, see docs/work-log.md) -----------
+        if (getenv("ILQR_DEBUG_LS") && (t == 0 || t == 5 || t == N_ - 1)) {
+            std::cerr << std::setprecision(15)
+                      << "[BP-DEBUG] t=" << t
+                      << " lx_norm=" << lx_[t].norm()
+                      << " lu_norm=" << lu_[t].norm()
+                      << " A_norm=" << A_[t].norm()
+                      << " B_norm=" << B_[t].norm()
+                      << " Vx_in_norm=" << Vx.norm()
+                      << " Qu_norm=" << Qu.norm()
+                      << " Quu_norm=" << Quu.norm()
+                      << " llt_ok=" << (llt.info() == Eigen::Success)
+                      << " kff_norm=" << kff_[t].norm()
+                      << " reg_lambda_=" << reg_lambda_
+                      << std::endl;
+        }
+        // --------------------------------------------------------------------------------
+
         // Compute expected cost reduction (for trust region ratio)
         dV_(0) += kff_[t].dot(Qu);                     // Linear term
         dV_(1) += 0.5 * kff_[t].dot(Quu * kff_[t]);    // Quadratic term
@@ -376,6 +399,8 @@ bool iLQR::forwardPassLineSearch(const Eigen::VectorXd& x0,
         alphas[0] = 1.0;
     }
     
+    double best_cost_seen = baseline_cost;
+    double best_alpha_seen = 0.0;
     // Line search with log-scaled alphas
     // Standard line search: start aggressive (alpha=1.0), back off if needed
     for (int i = num_line_search_steps_ - 1; i >= 0; --i) {
@@ -385,7 +410,8 @@ bool iLQR::forwardPassLineSearch(const Eigen::VectorXd& x0,
         std::vector<Eigen::VectorXd> u_new(N_);
         
         x_new[0] = x0;
-        
+
+        robot_.beginRollout();  // fresh, consistent seed from the live state for this candidate
         bool rollout_success = true;
         for (int t = 0; t < N_; ++t) {
             // Control law: u = ubar + alpha * k + K * (x - xbar)
@@ -402,10 +428,22 @@ bool iLQR::forwardPassLineSearch(const Eigen::VectorXd& x0,
         }
         
         if (!rollout_success) continue;
-        
+
         // Compute cost of new trajectory
         double cost = computeTotalCost(x_new, u_new, x_ref, u_ref);
-        
+        if (getenv("ILQR_DEBUG_LS") && getenv("ILQR_DEBUG_ALPHA")) {
+            std::cerr << std::setprecision(15)
+                      << "[ALPHA-DEBUG] alpha=" << alpha
+                      << " u_new0_norm=" << u_new[0].norm()
+                      << " ubar0_norm=" << ubar_[0].norm()
+                      << " du0_norm=" << (u_new[0]-ubar_[0]).norm()
+                      << " x_newN_norm=" << x_new[N_].norm()
+                      << " cost=" << cost
+                      << " baseline_cost=" << baseline_cost
+                      << std::endl;
+        }
+        if (cost < best_cost_seen) { best_cost_seen = cost; best_alpha_seen = alpha; }
+
         // Accept if cost decreased (simple sufficient decrease condition)
         if (cost < baseline_cost - line_search_tolerance_) {
             xbar_ = x_new;
@@ -417,6 +455,14 @@ bool iLQR::forwardPassLineSearch(const Eigen::VectorXd& x0,
     
     // If no alpha worked, line search failed
     new_cost = baseline_cost;
+    if (getenv("ILQR_DEBUG_LS")) {
+        std::cerr << std::setprecision(15)
+                  << "[LS-DEBUG] no improving alpha; baseline_cost=" << baseline_cost
+                  << " best_cost_seen=" << best_cost_seen
+                  << " diff=" << (baseline_cost - best_cost_seen)
+                  << " best_alpha=" << best_alpha_seen
+                  << " reg_lambda_=" << reg_lambda_ << " reg_max_=" << reg_max_ << std::endl;
+    }
     return false;  // CRITICAL FIX: Signal that the line search failed
 }
 
@@ -512,7 +558,18 @@ double iLQR::computeTotalCost(const std::vector<Eigen::VectorXd>& x_traj,
             Eigen::Vector2d residual = x_traj[t].segment(robot_.nq(), 2);
             total_cost += ilqr::VelocityCost(residual, robot_.getVelocityWeight(), getNormParams(norm_params_, "velocity"));
         }
-        
+
+        // Joint velocity cost: all actuated-joint velocities, zero target (DeepMind "Joint Vel.").
+        // NOTE: this term's gradient/Hessian were already being added to lx_/lxx_ every backward
+        // pass via addJointVelCostDerivatives() (see computeLinearization()), but this cost value
+        // itself was missing here -- meaning the line search's accept/reject decision was scoring
+        // a DIFFERENT objective than the one the descent direction was computed for whenever
+        // W_joint_vel > 0. See docs/work-log.md Phase 16.
+        if (robot_.getJointVelWeight() > 0.0) {
+            Eigen::VectorXd residual = x_traj[t].segment(robot_.nq() + 6, robot_.nv() - 6);
+            total_cost += ilqr::JointVelCost(residual, robot_.getJointVelWeight(), getNormParams(norm_params_, "joint_vel"));
+        }
+
         // Upright cost
         if (robot_.getUprightWeight() > 0.0) {
             Eigen::Vector3d residual = computeTorsoZAxis(x_traj[t]) - Eigen::Vector3d(0, 0, 1);
@@ -529,11 +586,15 @@ double iLQR::computeTotalCost(const std::vector<Eigen::VectorXd>& x_traj,
                 if (S > 0.0) {
                     Eigen::Vector3d p_com = robot_.computeCoM(x_traj[t]);
                     Eigen::Vector2d p_cp = computeCapturePoint(x_traj[t], p_com, robot_.nq());
-                    // Single-stance: both segment endpoints collapse to the stance foot
-                    Eigen::Vector2d foot_l = left_stance  ? robot_.getEEReference(t, 0).head<2>()
-                                                          : robot_.getEEReference(t, 1).head<2>();
-                    Eigen::Vector2d foot_r = right_stance ? robot_.getEEReference(t, 1).head<2>()
-                                                          : robot_.getEEReference(t, 0).head<2>();
+                    // Single-stance: both segment endpoints collapse to the stance foot.
+                    // Uses the ACTUAL current foot position (computeEEPos), not the static
+                    // reference trajectory's (getEEReference) -- see docs/work-log.md Phase 18:
+                    // the support-polygon anchor must track where the feet really are during
+                    // walking, not where a pre-recorded reference assumed they'd be.
+                    Eigen::Vector2d foot_l = left_stance  ? robot_.computeEEPos(x_traj[t], 0).head<2>()
+                                                          : robot_.computeEEPos(x_traj[t], 1).head<2>();
+                    Eigen::Vector2d foot_r = right_stance ? robot_.computeEEPos(x_traj[t], 1).head<2>()
+                                                          : robot_.computeEEPos(x_traj[t], 0).head<2>();
                     Eigen::Vector2d pcp = computePCP(p_cp, foot_l, foot_r);
                     Eigen::Vector2d residual = S * (p_cp - pcp);
                     total_cost += ilqr::balanceCost(residual, robot_.getBalanceWeight(), getNormParams(norm_params_, "balance"));
@@ -582,7 +643,13 @@ double iLQR::computeTotalCost(const std::vector<Eigen::VectorXd>& x_traj,
         Eigen::Vector2d residual = x_traj[N_].segment(robot_.nq(), 2);
         total_cost += ilqr::VelocityCost(residual, robot_.getVelocityWeight(), getNormParams(norm_params_, "velocity"));
     }
-    
+
+    // Terminal joint velocity cost (see the running-cost block above for why this is here)
+    if (robot_.getJointVelWeight() > 0.0) {
+        Eigen::VectorXd residual = x_traj[N_].segment(robot_.nq() + 6, robot_.nv() - 6);
+        total_cost += ilqr::JointVelCost(residual, robot_.getJointVelWeight(), getNormParams(norm_params_, "joint_vel"));
+    }
+
     // Terminal upright cost
     if (robot_.getUprightWeight() > 0.0) {
         Eigen::Vector3d residual = computeTorsoZAxis(x_traj[N_]) - Eigen::Vector3d(0, 0, 1);
@@ -599,10 +666,10 @@ double iLQR::computeTotalCost(const std::vector<Eigen::VectorXd>& x_traj,
             if (S > 0.0) {
                 Eigen::Vector3d p_com = robot_.computeCoM(x_traj[N_]);
                 Eigen::Vector2d p_cp = computeCapturePoint(x_traj[N_], p_com, robot_.nq());
-                Eigen::Vector2d foot_l = left_stance  ? robot_.getEEReference(N_, 0).head<2>()
-                                                      : robot_.getEEReference(N_, 1).head<2>();
-                Eigen::Vector2d foot_r = right_stance ? robot_.getEEReference(N_, 1).head<2>()
-                                                      : robot_.getEEReference(N_, 0).head<2>();
+                Eigen::Vector2d foot_l = left_stance  ? robot_.computeEEPos(x_traj[N_], 0).head<2>()
+                                                      : robot_.computeEEPos(x_traj[N_], 1).head<2>();
+                Eigen::Vector2d foot_r = right_stance ? robot_.computeEEPos(x_traj[N_], 1).head<2>()
+                                                      : robot_.computeEEPos(x_traj[N_], 0).head<2>();
                 Eigen::Vector2d pcp = computePCP(p_cp, foot_l, foot_r);
                 Eigen::Vector2d residual = S * (p_cp - pcp);
                 total_cost += ilqr::balanceCost(residual, robot_.getBalanceWeight(), getNormParams(norm_params_, "balance"));
@@ -644,6 +711,90 @@ double iLQR::computeTotalCost(const std::vector<Eigen::VectorXd>& x_traj,
     return total_cost;
 }
 
+// Per-term scalar cost breakdown for the step actually applied (t=0), so a divergence or an
+// improvement can be attributed to a specific cost term instead of only the summed total.
+// Deliberately duplicates (rather than refactors) computeTotalCost()'s t=0 body: that function
+// runs many times per solve() inside the line search hot path and must not change behavior or
+// slow down; this is a separate, one-shot-per-solve() computation purely for observability.
+void iLQR::computeCostBreakdown() {
+    cost_breakdown_.clear();
+    const int t = 0;
+
+    Eigen::VectorXd x_err = xbar_[t] - x_ref_[t];
+    cost_breakdown_["posture"] = ilqr::PostureCost(x_err, robot_.Q());
+
+    Eigen::VectorXd u_err = ubar_[t] - u_ref_[t];
+    double w_control = robot_.R()(0, 0);
+    ilqr::NormParams control_norm = getNormParams(norm_params_, "control");
+    cost_breakdown_["control"] = w_control * ilqr::applyNorm(u_err, control_norm);
+
+    if (robot_.getJointVelWeight() > 0.0) {
+        Eigen::VectorXd residual = xbar_[t].segment(robot_.nq() + 6, robot_.nv() - 6);
+        cost_breakdown_["joint_vel"] = ilqr::JointVelCost(residual, robot_.getJointVelWeight(),
+                                                           getNormParams(norm_params_, "joint_vel"));
+    }
+
+    if (robot_.getHeightWeight() > 0.0) {
+        double residual = xbar_[t](2) - height_ref_[t](2);
+        cost_breakdown_["height"] = ilqr::HeightCost(residual, robot_.getHeightWeight(),
+                                                       getNormParams(norm_params_, "height"));
+    }
+    if (robot_.getVelocityWeight() > 0.0) {
+        Eigen::Vector2d residual = xbar_[t].segment(robot_.nq(), 2);
+        cost_breakdown_["velocity"] = ilqr::VelocityCost(residual, robot_.getVelocityWeight(),
+                                                          getNormParams(norm_params_, "velocity"));
+    }
+    if (robot_.getUprightWeight() > 0.0) {
+        Eigen::Vector3d residual = computeTorsoZAxis(xbar_[t]) - Eigen::Vector3d(0, 0, 1);
+        cost_breakdown_["upright"] = ilqr::uprightCost(residual, robot_.getUprightWeight(),
+                                                        getNormParams(norm_params_, "upright"));
+    }
+    if (robot_.getBalanceWeight() > 0.0) {
+        bool left_stance = robot_.isStance(0, t);
+        bool right_stance = robot_.isStance(1, t);
+        if (left_stance || right_stance) {
+            double S = computeSfactor(xbar_[t](2));
+            if (S > 0.0) {
+                Eigen::Vector3d p_com = robot_.computeCoM(xbar_[t]);
+                Eigen::Vector2d p_cp = computeCapturePoint(xbar_[t], p_com, robot_.nq());
+                Eigen::Vector2d foot_l = left_stance  ? robot_.computeEEPos(xbar_[t], 0).head<2>()
+                                                      : robot_.computeEEPos(xbar_[t], 1).head<2>();
+                Eigen::Vector2d foot_r = right_stance ? robot_.computeEEPos(xbar_[t], 1).head<2>()
+                                                      : robot_.computeEEPos(xbar_[t], 0).head<2>();
+                Eigen::Vector2d pcp = computePCP(p_cp, foot_l, foot_r);
+                Eigen::Vector2d residual = S * (p_cp - pcp);
+                cost_breakdown_["balance"] = ilqr::balanceCost(residual, robot_.getBalanceWeight(),
+                                                                getNormParams(norm_params_, "balance"));
+            }
+        }
+    }
+    if (robot_.getPelvisFeetWeight() > 0.0) {
+        double z_pelvis = robot_.computeBodyZPos(xbar_[t], robot_.getPelvisBodyName());
+        double z_foot_r = robot_.computeBodyZPos(xbar_[t], robot_.getRightFootBodyName());
+        double z_foot_l = robot_.computeBodyZPos(xbar_[t], robot_.getLeftFootBodyName());
+        double residual = 0.5 * (z_foot_r + z_foot_l) - z_pelvis - 0.2;
+        cost_breakdown_["pelvis_feet"] = ilqr::PelvisFeetCost(residual, robot_.getPelvisFeetWeight(),
+                                                               getNormParams(norm_params_, "pelvis_feet"));
+    }
+    if (robot_.getWalkWeight() > 0.0) {
+        double S = computeSfactor(xbar_[t](2));
+        if (S > 0.0) {
+            Eigen::Vector2d fsum =
+                robot_.computeBodyXAxis(xbar_[t], robot_.getTorsoBodyName()).head<2>()
+              + robot_.computeBodyXAxis(xbar_[t], robot_.getPelvisBodyName()).head<2>()
+              + robot_.computeBodyXAxis(xbar_[t], robot_.getRightFootBodyName()).head<2>()
+              + robot_.computeBodyXAxis(xbar_[t], robot_.getLeftFootBodyName()).head<2>();
+            double fnorm = fsum.norm();
+            if (fnorm < 1e-6) fnorm = 1.0;
+            Eigen::Vector2d forward = fsum / fnorm;
+            Eigen::Vector2d com_vel = xbar_[t].segment(robot_.nq(), 2);
+            double residual = S * (com_vel.dot(forward) - robot_.getSpeedGoal());
+            cost_breakdown_["walk"] = ilqr::WalkCost(residual, robot_.getWalkWeight(),
+                                                      getNormParams(norm_params_, "walk"));
+        }
+    }
+}
+
 // Multi-iteration solve function (main interface)
 bool iLQR::solve(const Eigen::VectorXd& x0,
                  const std::vector<Eigen::VectorXd>& x_ref,
@@ -670,6 +821,23 @@ bool iLQR::solve(const Eigen::VectorXd& x0,
     prof_data["iLQR_computeCost"].times.push_back(
         std::chrono::duration<double, std::milli>(t_cost_end - t_cost_start).count());
 #endif
+
+    // Did any iteration of this solve() call actually accept an improving step?
+    // If this stays false, reg_lambda_ is reset below so the NEXT stepOnce() call
+    // (new measured state) gets a genuinely fresh attempt instead of permanently
+    // inheriting a maxed-out lambda from a step that made zero progress.
+    // NOTE: this drives ONLY the reg_lambda_ reset bookkeeping below -- it is deliberately
+    // NOT the success/failure signal returned to the caller (see `hard_failure` and the
+    // return statement at the bottom of this function, and docs/work-log.md Phase 17 for why).
+    bool made_progress = false;
+    // Set only on a genuine failure: an exception, or the cost blowing past a sane bound.
+    // A call that simply finds no strictly-improving step (common once the trajectory is
+    // already at/near its local optimum, e.g. steady-state standing) is NOT a hard failure --
+    // the existing xbar_/ubar_ is left exactly as good as it was when this call started, since
+    // iLQR's line search never accepts a worsening step. Conflating "nothing to improve" with
+    // "solver failed" (the previous behavior) caused MPC to discard a perfectly good, converged
+    // trajectory and fall back to open-loop gravity compensation on every such iteration.
+    bool hard_failure = false;
 
     for (int iter = 0; iter < max_iterations_; ++iter) {
         double previous_cost = current_cost;
@@ -744,9 +912,11 @@ bool iLQR::solve(const Eigen::VectorXd& x0,
 #endif
             
             if (!improved) {
-                // Experiment 1: Lambda scaling - increased from 1e-3 to 100.0
-                reg_lambda_ = std::min(reg_lambda_ * 10.0, 100.0);
-                if (reg_lambda_ >= 100.0) {
+                // Experiment 1: Lambda scaling - ceiling is the user-configurable reg_max_
+                // (was hardcoded to a literal 100.0, decoupled from the YAML `reg_max` setting
+                // that everything else in this function respects — see trust-region branch below).
+                reg_lambda_ = std::min(reg_lambda_ * 10.0, reg_max_);
+                if (reg_lambda_ >= reg_max_) {
                     break;  // Maxed out regularization, give up
                 }
 #ifdef ENABLE_PROFILING
@@ -795,9 +965,11 @@ bool iLQR::solve(const Eigen::VectorXd& x0,
                     reg_lambda_ = std::max(reg_lambda_ / 2.0, reg_min_);
                 }
             }
+            made_progress = true;  // an improving step was accepted this iteration
             current_cost = new_cost;
         } catch (const std::exception& e) {
             std::cerr << "iLQR solve exception: " << e.what() << std::endl;
+            hard_failure = true;
             break;
         }
 
@@ -805,15 +977,38 @@ bool iLQR::solve(const Eigen::VectorXd& x0,
         // Experiment 4: Relative convergence (scale-independent)
         double delta = std::abs(current_cost - previous_cost);
         double relative_delta = delta / std::max(1.0, std::abs(previous_cost));
-        
+
         if (relative_delta < tolerance_ || delta < convergence_threshold_) {
             break;  // Converged
         }
-        if (current_cost > 1e6) break;
+        if (current_cost > 1e6) {
+            hard_failure = true;
+            break;
+        }
     }
 
     cost_out = current_cost;
-    return true;
+
+    if (!made_progress) {
+        // This call never accepted an improving step (line search failed at every attempt,
+        // possibly after regularization saturated at reg_max_). Reset for next time rather
+        // than leaving reg_lambda_ pinned at its ceiling forever — previously nothing ever
+        // reset it, so every subsequent MPC step re-entered this function already maxed out,
+        // failed on the very first iteration, and produced frozen (bit-identical) control
+        // indefinitely. Resetting here gives the next measured state a genuine fresh attempt.
+        reg_lambda_ = reg_min_;
+    }
+
+    // Refresh the per-term breakdown for the step actually applied (xbar_[0]/ubar_[0]),
+    // whether or not this call made progress — most useful exactly when it didn't.
+    computeCostBreakdown();
+
+    // Success means "this call ends with a finite, sane-magnitude trajectory" -- not "this call
+    // found a strictly improving step." MPC::stepOnce()'s gravity-compensation fallback is meant
+    // for genuine solver failure (an exception, or the cost blowing up), not for the ordinary,
+    // desirable case of a call landing at/already-at a local optimum with nothing left to improve.
+    bool success = !hard_failure && std::isfinite(current_cost) && current_cost < 1e6;
+    return success;
 }
 
 void iLQR::addHeightCostDerivatives(int t, double goal_z) {
@@ -893,11 +1088,13 @@ void iLQR::addBalanceCostDerivatives(int t) {
     Eigen::Vector3d p_com = robot_.computeCoM(xbar_[t]);
     Eigen::Vector2d p_cp = computeCapturePoint(xbar_[t], p_com, robot_.nq());
     
-    // Projected capture point onto foot segment (single-stance: both endpoints = stance foot)
-    Eigen::Vector2d foot_l = left_stance  ? robot_.getEEReference(t, 0).head<2>()
-                                          : robot_.getEEReference(t, 1).head<2>();
-    Eigen::Vector2d foot_r = right_stance ? robot_.getEEReference(t, 1).head<2>()
-                                          : robot_.getEEReference(t, 0).head<2>();
+    // Projected capture point onto foot segment (single-stance: both endpoints = stance foot).
+    // Actual current foot position (computeEEPos), not the static reference (getEEReference) --
+    // see the running-cost block in computeTotalCost() above for why.
+    Eigen::Vector2d foot_l = left_stance  ? robot_.computeEEPos(xbar_[t], 0).head<2>()
+                                          : robot_.computeEEPos(xbar_[t], 1).head<2>();
+    Eigen::Vector2d foot_r = right_stance ? robot_.computeEEPos(xbar_[t], 1).head<2>()
+                                          : robot_.computeEEPos(xbar_[t], 0).head<2>();
     Eigen::Vector2d pcp = computePCP(p_cp, foot_l, foot_r);
     
     // Effective weight absorbs S^2 since residual = S*(CP-PCP) and norm is applied to residual

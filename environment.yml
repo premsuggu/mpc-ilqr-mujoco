@@ -16,17 +16,22 @@ dependencies:
   - mujoco>=3.0.0
   
   # Pinocchio and CasADi for automatic differentiation (C++ & Python)
-  - pinocchio>=2.6.0
-  - casadi>=3.6.0
-  
+  # NOTE: pinned with a ceiling, not just a floor. Pinocchio 4.x reorganized its public
+  # headers (pinocchio/multibody/model.hpp moved under a deprecated/ compat shim), which
+  # breaks this codebase's #includes. CI (.github/workflows/ci.yml) has pinned these same
+  # versions since commit 2cd13fb; this mirrors that pin here so a fresh
+  # `conda env create -f environment.yml` doesn't silently drift onto a breaking release.
+  - pinocchio=3.8.*
+  - casadi=3.7.*
+
   # C++ build tools and libraries (cross-platform)
   - cmake>=3.20
   - ninja  # Fast build system
   - pkg-config
-  
+
     # C++ compiler toolchain (cross-platform)
   - cxx-compiler  # Automatically installs appropriate C++ compiler for platform
-  - eigen  # Linear algebra library (C++)
+  - eigen=3.4.*  # Linear algebra library (C++) — pinned to match CI (see note above)
   - glfw  # OpenGL windowing library (C++)
   - mesalib  # OpenGL implementation (for headless/CI environments)
   

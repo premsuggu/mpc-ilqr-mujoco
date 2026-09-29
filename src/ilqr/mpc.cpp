@@ -296,7 +296,18 @@ void MPC::enableOptimalTrajectoryLogging(const std::string& base_path) {
         u_optimal_file_ << ",u_" << i;
     }
     u_optimal_file_ << std::endl;
-    
+
+    // Open cost_breakdown.csv alongside the trajectory logs (per-cost-term diagnostics)
+    std::string cost_filename = base_path + "/cost_breakdown.csv";
+    cost_breakdown_file_.open(cost_filename, std::ios::out | std::ios::trunc);
+    if (cost_breakdown_file_.is_open()) {
+        cost_breakdown_file_ << "step,time_sec,total_cost,"
+                              << "posture,control,joint_vel,height,velocity,upright,balance,pelvis_feet,walk"
+                              << std::endl;
+    } else {
+        std::cerr << "Failed to open cost breakdown file: " << cost_filename << std::endl;
+    }
+
     // std::cout << "Optimal trajectory logging enabled. Files: " << q_filename << " and " << u_filename << std::endl;
 }
 
@@ -340,6 +351,19 @@ void MPC::logAppliedOptimal(const Eigen::VectorXd& x_applied, const Eigen::Vecto
         }
     }
     u_optimal_file_ << std::endl;
+
+    // Write per-term cost breakdown for this applied step (see iLQR::costBreakdown())
+    if (cost_breakdown_file_.is_open()) {
+        static const char* kTerms[] = {"posture", "control", "joint_vel", "height", "velocity",
+                                       "upright", "balance", "pelvis_feet", "walk"};
+        const auto& breakdown = ilqr_.costBreakdown();
+        cost_breakdown_file_ << t_idx_ << "," << (t_idx_ * dt_) << "," << last_solve_cost_;
+        for (const char* term : kTerms) {
+            auto it = breakdown.find(term);
+            cost_breakdown_file_ << "," << (it != breakdown.end() ? it->second : 0.0);
+        }
+        cost_breakdown_file_ << std::endl;
+    }
 }
 
 void MPC::finalizeOptimalTrajectoryLog() {
@@ -351,7 +375,12 @@ void MPC::finalizeOptimalTrajectoryLog() {
         u_optimal_file_.flush();
         u_optimal_file_.close();
     }
-    std::cout << "Optimal trajectory logs finalized: " << trajectory_base_path_ << "/q_optimal.csv and u_optimal.csv" << std::endl;
+    if (cost_breakdown_file_.is_open()) {
+        cost_breakdown_file_.flush();
+        cost_breakdown_file_.close();
+    }
+    std::cout << "Optimal trajectory logs finalized: " << trajectory_base_path_
+              << "/q_optimal.csv, u_optimal.csv, and cost_breakdown.csv" << std::endl;
 }
 
 void MPC::configureNorms(const std::map<std::string, ilqr::NormParams>& norm_params) {

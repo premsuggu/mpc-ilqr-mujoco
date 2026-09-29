@@ -109,9 +109,6 @@ sim.py
 *test*
 *experiment*
 
-# Documents files
-docs/
-
 # Backup & Extra files
 *backup*
 analysis/
