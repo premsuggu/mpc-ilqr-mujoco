@@ -64,6 +64,7 @@ Config loadConfigFromFile(const std::string& filepath) {
         // Posture cost (joint angles [7:nq], Quadratic norm)
         config.mpc.costs.W_posture          = costs_node["posture"]["weight"].as<double>();
         config.mpc.costs.W_posture_terminal = costs_node["posture"]["terminal_weight"].as<double>();
+        config.mpc.costs.W_position         = costs_node["posture"]["position_weight"].as<double>(0.0);
 
         // Control regularization
         config.mpc.costs.R_control = costs_node["control"]["R_control"].as<double>();
@@ -155,8 +156,18 @@ Config loadConfigFromFile(const std::string& filepath) {
 void Config::buildCostMatrices(int nx, int nu, int nq) {
     // --- Q: posture cost ---
     // Only joint angles qpos[7:nq] are penalised (DeepMind "Posture", Quadratic).
-    // Base DOF (indices 0-6: xyz + quaternion) and all velocity rows stay zero.
+    // Base orientation (indices 3-6: quaternion) and all velocity rows stay zero -- upright/
+    // balance/height already cover orientation and height, and tracking absolute orientation
+    // via posture would double-count with those. Base XY position (indices 0-1) is zero by
+    // default too (same DeepMind convention), but can optionally be given a small weight via
+    // `posture.position_weight` in the config -- see docs/work-log.md Phase 26: with it at 0
+    // (every config before this session), nothing in the cost function gives the controller any
+    // incentive to track the reference's forward progress, only its joint-angle swing pattern.
     Q = Eigen::MatrixXd::Zero(nx, nx);
+    if (mpc.costs.W_position > 0.0) {
+        Q(0, 0) = mpc.costs.W_position;
+        Q(1, 1) = mpc.costs.W_position;
+    }
     for (int i = 7; i < nq; ++i)
         Q(i, i) = mpc.costs.W_posture;
 
@@ -165,6 +176,10 @@ void Config::buildCostMatrices(int nx, int nu, int nq) {
 
     // --- Qf: terminal posture cost (same structure, independent weight) ---
     Qf = Eigen::MatrixXd::Zero(nx, nx);
+    if (mpc.costs.W_position > 0.0) {
+        Qf(0, 0) = mpc.costs.W_position;
+        Qf(1, 1) = mpc.costs.W_position;
+    }
     for (int i = 7; i < nq; ++i)
         Qf(i, i) = mpc.costs.W_posture_terminal;
 

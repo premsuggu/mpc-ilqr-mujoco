@@ -40,8 +40,8 @@ mpc:
     W_height: 100.0
     W_vel: 0.0
     W_joint_vel: 0.1
-    W_upright: 200.0
-    w_balance: 150.0
+    W_upright: 400.0
+    w_balance: 300.0
     balance_time_constant: 0.2
     W_pelvis_feet: 0.0
     W_walk: 0.0

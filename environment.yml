@@ -13,7 +13,12 @@ dependencies:
   - scipy>=1.10.0
   
   # MuJoCo Python bindings (includes C++ MuJoCo library automatically)
-  - mujoco>=3.0.0
+  # NOTE: pinned to an exact version, not just a floor. This project's iLQR tuning (see
+  # docs/work-log.md Phase 27) was found to be sensitive enough to MuJoCo's own physics/contact
+  # solver internals that a silent 3.12.0 -> 3.13.0 drift measurably changed closed-loop
+  # simulation results (e.g. a walking test's peak torso tilt moved from ~1.8 to ~9.0 degrees
+  # with no code or config change) -- an unpinned floor let that happen invisibly mid-session.
+  - mujoco=3.12.0
   
   # Pinocchio and CasADi for automatic differentiation (C++ & Python)
   # NOTE: pinned with a ceiling, not just a floor. Pinocchio 4.x reorganized its public

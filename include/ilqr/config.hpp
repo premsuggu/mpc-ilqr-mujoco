@@ -12,6 +12,10 @@ struct CostWeights {
     // Posture cost: penalises joint angles qpos[7:nq] from reference (Quadratic)
     double W_posture;           // Running cost weight
     double W_posture_terminal;  // Terminal cost weight
+    double W_position;          // Base XY position (qpos[0:2]) tracking weight; 0.0 by default
+                                 // to match every existing config's behavior (posture cost
+                                 // excludes base pose per DeepMind's convention -- see
+                                 // Config::buildCostMatrices() and docs/work-log.md Phase 26).
 
     // Control regularization (R matrix, Quadratic)
     double R_control;
