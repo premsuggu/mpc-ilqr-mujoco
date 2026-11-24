@@ -34,6 +34,12 @@ struct CostWeights {
     // center is ~5 cm forward of the ankle origin (docs/work-log.md Phase 30).
     double balance_foot_offset_x;
     double balance_foot_offset_y;  // omega_0: capture point time constant (0.2s stand, 0.3s walk)
+    // Balance target (YAML `balance_target`): "segment" (default, DeepMind: projection of the
+    // capture point onto the stance-foot segment) or "reference" (that projection plus the
+    // offset the REFERENCE pose keeps between its CoM and its own stance-foot segment, so
+    // postures whose CoM is not on the ankle line -- e.g. T-pose -- are balanced where the
+    // reference holds them). docs/work-log.md Phase 32.
+    std::string balance_target = "segment";
 };
 
 // Struct to hold MPC parameters

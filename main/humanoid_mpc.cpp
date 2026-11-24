@@ -85,6 +85,8 @@ int main(int argc, char** argv) {
     mpc.setBalanceTimeConstant(config.mpc.costs.balance_time_constant);
     mpc.setBalanceFootOffset(Eigen::Vector2d(config.mpc.costs.balance_foot_offset_x,
                                              config.mpc.costs.balance_foot_offset_y));
+    mpc.setBalanceTargetReference(config.mpc.costs.balance_target == "reference");
+    std::cout << "Balance target: " << config.mpc.costs.balance_target << std::endl;
     std::cout << "Balance time constant set to: " << config.mpc.costs.balance_time_constant << " s" << std::endl;
     
     // Configure norm parameters for all cost terms

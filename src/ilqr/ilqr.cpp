@@ -531,8 +531,37 @@ inline Eigen::Vector2d computeSupportCenter(const RobotUtils& robot, int t) {
 //   - (re)lands later inside the horizon  -> nominal foot position at its landing node
 // Computed once per iLQR iteration from the nominal trajectory, then held fixed for that
 // iteration's cost value, line search and gradient, so all three score the same objective.
+// Offset, at absolute reference step t_abs, from the reference pose's own balance-segment target
+// to its CoM: refCoM_xy - PCP(refCoM_xy, reference stance feet). Zero when no reference foot is
+// in stance. The reference velocity is not used (target posture, not a capture point).
+Eigen::Vector2d iLQR::referenceBalanceOffset(int t_abs) {
+    const auto& xr = robot_.x_ref_full_;
+    if (xr.empty()) return Eigen::Vector2d::Zero();
+    const int idx = std::clamp(t_abs, 0, (int)xr.size() - 1);
+    if (ref_balance_offset_.size() != xr.size()) {
+        ref_balance_offset_.assign(xr.size(), Eigen::Vector2d::Zero());
+        ref_balance_offset_valid_.assign(xr.size(), 0);
+    }
+    if (!ref_balance_offset_valid_[idx]) {
+        const bool l = robot_.isStance(0, t_abs), r = robot_.isStance(1, t_abs);
+        Eigen::Vector2d off = Eigen::Vector2d::Zero();
+        if (l || r) {
+            const Eigen::Vector2d com = robot_.computeCoM(xr[idx]).head<2>();
+            const Eigen::Vector2d fl = footSupportPoint(xr[idx], l ? 0 : 1);
+            const Eigen::Vector2d fr = footSupportPoint(xr[idx], r ? 1 : 0);
+            off = com - computePCP(com, fl, fr);
+        }
+        ref_balance_offset_[idx] = off;
+        ref_balance_offset_valid_[idx] = 1;
+    }
+    return ref_balance_offset_[idx];
+}
+
 void iLQR::updateSupportAnchors() {
     support_anchor_.assign(N_ + 1, SupportAnchor{});
+    if (balance_target_reference_) {
+        for (int t = 0; t <= N_; ++t) support_anchor_[t].target_offset = referenceBalanceOffset(t0_global_ + t);
+    }
     for (int ee = 0; ee < 2; ++ee) {
         int phase_start = -1;  // node where the current stance phase began (-1 = in swing)
         for (int t = 0; t <= N_; ++t) {
@@ -621,7 +650,7 @@ bool iLQR::balanceTarget(int t, const Eigen::Vector2d& p_cp, Eigen::Vector2d& pc
     if (!a.left && !a.right) return false;
     const Eigen::Vector2d& l = a.left ? a.foot_l : a.foot_r;
     const Eigen::Vector2d& r = a.right ? a.foot_r : a.foot_l;
-    pcp = computePCP(p_cp, l, r);
+    pcp = computePCP(p_cp, l, r) + a.target_offset;
     return true;
 }
 

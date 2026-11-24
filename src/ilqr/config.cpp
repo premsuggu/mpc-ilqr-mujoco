@@ -90,6 +90,10 @@ Config loadConfigFromFile(const std::string& filepath) {
             config.mpc.costs.balance_foot_offset_x = off[0].as<double>();
             config.mpc.costs.balance_foot_offset_y = off[1].as<double>();
         }
+        config.mpc.costs.balance_target = costs_node["balance_target"].as<std::string>("segment");
+        if (config.mpc.costs.balance_target != "segment" && config.mpc.costs.balance_target != "reference") {
+            throw std::runtime_error("cost_weights.balance_target must be \"segment\" or \"reference\"");
+        }
         config.mpc.costs.W_pelvis_feet = costs_node["W_pelvis_feet"].as<double>(1.0);
         config.mpc.costs.W_foot_anchor = costs_node["W_foot_anchor"].as<double>(0.0);
         config.mpc.costs.W_walk        = costs_node["W_walk"].as<double>(1.0);

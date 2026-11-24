@@ -39,6 +39,9 @@ public:
     void setBalanceTimeConstant(double omega) { derivatives_.setBalanceTimeConstant(omega); }
     /// Support-anchor offset in each foot body's frame (x fwd, y left), see Config.
     void setBalanceFootOffset(const Eigen::Vector2d& offset) { balance_foot_offset_ = offset; }
+    /// true: balance target = segment projection + the reference pose's CoM offset from its own
+    /// stance-foot segment (see Config::balance_target). Default false (DeepMind segment target).
+    void setBalanceTargetReference(bool on) { balance_target_reference_ = on; }
     /**
      * @brief Set the current absolute simulation step, for indexing the (unwindowed)
      * contact schedule from stance-gated cost terms (balance, etc).
@@ -190,12 +193,20 @@ private:
         // Foot-anchor cost (Step D): 3D planted position of each stance foot body
         Eigen::Vector3d plant_l = Eigen::Vector3d::Zero();
         Eigen::Vector3d plant_r = Eigen::Vector3d::Zero();
+        // Balance target offset added to the segment projection (zero in "segment" mode)
+        Eigen::Vector2d target_offset = Eigen::Vector2d::Zero();
     };
     std::vector<SupportAnchor> support_anchor_;  // size N_+1, refreshed once per iteration
     Eigen::Vector2d balance_foot_offset_ = Eigen::Vector2d::Zero();  // foot-frame sole-center offset
     Eigen::Vector2d footSupportPoint(const Eigen::VectorXd& x, int ee) const;
     void updateSupportAnchors();
     bool balanceTarget(int t, const Eigen::Vector2d& p_cp, Eigen::Vector2d& pcp) const;
+    // "reference" balance target: per absolute reference step, refCoM_xy - PCP(refCoM_xy) on the
+    // reference's own stance-foot segment. Reference data is fixed, so it is cached lazily.
+    bool balance_target_reference_ = false;
+    std::vector<Eigen::Vector2d> ref_balance_offset_;
+    std::vector<char> ref_balance_offset_valid_;
+    Eigen::Vector2d referenceBalanceOffset(int t_abs);
     double balanceCostAt(const Eigen::VectorXd& x, int t) const;
 
     // Stance-foot anchoring (Step D). Memory across MPC steps of where each currently-planted

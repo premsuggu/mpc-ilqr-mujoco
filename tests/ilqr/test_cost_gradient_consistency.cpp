@@ -320,6 +320,30 @@ int main() {
         solver.setBalanceFootOffset(Eigen::Vector2d::Zero());
     }
 
+    // Scenario 7 (Phase 32): "reference" balance target. (a) value/gradient consistent (the
+    // offset is a per-node constant from the reference); (b) at the reference pose itself, at
+    // rest, the target IS the reference CoM, so the balance cost is exactly zero -- while the
+    // DeepMind segment target is not (H1's standing CoM sits ~2 cm behind the ankle line).
+    {
+        solver.setBalanceTargetReference(true);
+        applyWeights(robot, cfg, w4);
+        checkScenario("balance with reference target (excluding base z)", solver, N, nq, nx, nu,
+                      xs, us, x_ref, u_ref, h_ref, {2}, 300.0 * 0.3 * 2e-3);
+
+        std::vector<Eigen::VectorXd> xr(N + 1, robot.x_ref_full_[0]);
+        for (auto& x : xr) x.tail(robot.nv()).setZero();
+        std::vector<Eigen::VectorXd> ur(N, Eigen::VectorXd::Zero(nu));
+        iLQRTestAccess::setNominal(solver, xr, ur, h_ref);
+        iLQRTestAccess::buildQuadratics(solver, xr, ur);
+        const double c_ref = iLQRTestAccess::cost(solver, xr, ur, xr, ur);
+        solver.setBalanceTargetReference(false);
+        iLQRTestAccess::buildQuadratics(solver, xr, ur);
+        const double c_seg = iLQRTestAccess::cost(solver, xr, ur, xr, ur);
+        std::cout << "  balance cost at the reference pose: reference target=" << c_ref
+                  << " segment target=" << c_seg << std::endl;
+        expectTrue(std::abs(c_ref) < 1e-12 && c_seg > 1e-6,
+                   "reference target: zero balance cost at the reference pose (segment target: nonzero)");
+    }
 
     // Scenario 8 (Step D): stance-foot anchoring cost. Value and gradient must agree exactly
     // (same foot FK in MuJoCo and Pinocchio; anchor frozen per iteration).
