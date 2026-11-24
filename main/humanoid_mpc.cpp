@@ -83,6 +83,8 @@ int main(int argc, char** argv) {
     
     // Set balance time constant (omega_0) for capture point computation
     mpc.setBalanceTimeConstant(config.mpc.costs.balance_time_constant);
+    mpc.setBalanceFootOffset(Eigen::Vector2d(config.mpc.costs.balance_foot_offset_x,
+                                             config.mpc.costs.balance_foot_offset_y));
     std::cout << "Balance time constant set to: " << config.mpc.costs.balance_time_constant << " s" << std::endl;
     
     // Configure norm parameters for all cost terms
@@ -103,6 +105,11 @@ int main(int argc, char** argv) {
         config.mpc.ilqr_settings.convergence_threshold
     );
     
+    mpc.setMaxIterations(config.mpc.ilqr_settings.max_iterations);
+    mpc.setTolerance(config.mpc.ilqr_settings.tolerance);
+    std::cout << "iLQR iterations per solve: " << config.mpc.ilqr_settings.max_iterations
+              << ", tolerance: " << config.mpc.ilqr_settings.tolerance << std::endl;
+
     // Configure finite difference parameters (DeepMind MJPC compatible)
     mpc.setFiniteDiffParams(config.mpc.ilqr_settings.fd_tolerance, 
                             config.mpc.ilqr_settings.fd_mode);
@@ -168,6 +175,7 @@ void setupSimulation(RobotUtils& robot, Config& config) {
     robot.setUprightWeight(config.mpc.costs.W_upright);
     robot.setBalanceWeight(config.mpc.costs.w_balance);
     robot.setPelvisFeetWeight(config.mpc.costs.W_pelvis_feet);
+    robot.setFootAnchorWeight(config.mpc.costs.W_foot_anchor);
     robot.setWalkWeight(config.mpc.costs.W_walk);
     robot.setSpeedGoal(config.mpc.costs.speed_goal);
     robot.setJointVelWeight(config.mpc.costs.W_joint_vel);
@@ -183,6 +191,7 @@ void setupSimulation(RobotUtils& robot, Config& config) {
         config.mpc.ilqr_settings.debug_qacc_threshold,
         config.mpc.ilqr_settings.debug_qacc_max_logs
     );
+    robot.setControlReferenceJointPosition(config.mpc.control_reference == "joint_position");
     if (!robot.loadReferences(config.q_ref_path, config.v_ref_path)) {
         throw std::runtime_error("Failed to load reference trajectories.");
     }
@@ -295,10 +304,9 @@ void runSimulation(RobotUtils& robot, MPC& mpc, const Config& config, RerunLogge
             ++consecutive_failures;
             std::cerr << "MPC failed at step " << step << " (" << consecutive_failures
                       << " consecutive), using gravity compensation." << std::endl;
-            mj_forward(robot.model(), robot.data());
-            for (int i = 0; i < robot.nu(); ++i) {
-                u_apply(i) = robot.data()->qfrc_bias[i + 6];
-            }
+            // Per-actuator DOF mapping (actuator_trnid -> jnt_dofadr), not a raw `i + 6` offset
+            // that assumes actuators are declared in DOF order (see ac6c8e8, Phase 30).
+            robot.computeGravComp(u_apply);
             if (step > 15 && consecutive_failures >= kMaxConsecutiveFailures) {
                 std::cerr << kMaxConsecutiveFailures << " consecutive MPC failures, breaking."
                           << std::endl;

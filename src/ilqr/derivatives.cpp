@@ -770,6 +770,77 @@ Eigen::MatrixXd symDerivatives::PelvisFeetHess(const Eigen::VectorXd& x, double 
     return convertPinocchioHessianToMuJoCo(hess, model_.nq);
 }
 
+// ============================================================================
+// Stance-foot anchoring cost (docs/work-log.md Phase 30, plan Step D)
+// ============================================================================
+void symDerivatives::buildFootAnchorFunctions() {
+    typedef Eigen::Matrix<ADScalar, Eigen::Dynamic, 1> ConfigVector;
+    ConfigVector q_ad(model_.nq);
+    for (int i = 0; i < model_.nq; i++) q_ad[i] = x_sym_(i);
+    pinocchio::forwardKinematics(ad_model_, ad_data_, q_ad);
+    pinocchio::updateFramePlacements(ad_model_, ad_data_);
+
+    ilqr::NormParams norm = norm_params_.count("foot_anchor") > 0
+        ? norm_params_.at("foot_anchor")
+        : ilqr::NormParams{ilqr::NormType::Quadratic, 0.0, 1.0};
+
+    const std::string names[2] = {pf_foot_l_body_, pf_foot_r_body_};
+    for (int ee = 0; ee < 2; ++ee) {
+        casadi::SX anchor = casadi::SX::sym("anchor", 3);
+        casadi::SX w = casadi::SX::sym("w_foot_anchor");
+        const auto& p = ad_data_.oMf[getFrameId(names[ee])].translation();
+        casadi::SX residual = casadi::SX::vertcat({casadi::SX(p(0)), casadi::SX(p(1)), casadi::SX(p(2))}) - anchor;
+
+        casadi::SX cost = w * ilqr::applyNorm(residual, norm);
+        casadi::SX grad = casadi::SX::gradient(cost, x_sym_);
+
+        // Gauss-Newton Hessian: J_r^T * L''(r) * J_r (PSD; drops d2(FK)/dq2 terms)
+        casadi::SX J_r = casadi::SX::jacobian(residual, x_sym_);
+        casadi::SX r_dummy = casadi::SX::sym("r_3d", 3);
+        casadi::SX cost_3d = w * ilqr::applyNorm(r_dummy, norm);
+        casadi::SX L_dd = casadi::SX::substitute(
+            casadi::SX::jacobian(casadi::SX::gradient(cost_3d, r_dummy), r_dummy), r_dummy, residual);
+        casadi::SX hess_gn = casadi::SX::mtimes(casadi::SX::mtimes(J_r.T(), L_dd), J_r);
+
+        foot_anchor_grad_fn_[ee] = casadi::Function("foot_anchor_grad_" + std::to_string(ee), {x_sym_, anchor, w}, {grad});
+        foot_anchor_hess_fn_[ee] = casadi::Function("foot_anchor_hess_" + std::to_string(ee), {x_sym_, anchor, w}, {hess_gn});
+    }
+    std::cout << "Built foot-anchor functions (left=" << pf_foot_l_body_
+              << ", right=" << pf_foot_r_body_ << ")" << std::endl;
+}
+
+Eigen::VectorXd symDerivatives::FootAnchorGrad(const Eigen::VectorXd& x, int ee,
+                                               const Eigen::Vector3d& anchor, double w) {
+    if (!foot_anchor_functions_built_) {
+        buildFootAnchorFunctions();
+        foot_anchor_functions_built_ = true;
+    }
+    if (w == 0.0) return Eigen::VectorXd::Zero(nx_);
+    Eigen::VectorXd x_pin = convertMuJoCoToPinocchio(x, model_.nq);
+    std::vector<double> x_vec(x_pin.data(), x_pin.data() + x_pin.size());
+    ::casadi::DM out = foot_anchor_grad_fn_[ee](::casadi::DMVector{
+        ::casadi::DM(x_vec), ::casadi::DM({anchor(0), anchor(1), anchor(2)}), ::casadi::DM(w)})[0];
+    std::vector<double> v = out.get_elements();
+    return convertPinocchioGradientToMuJoCo(Eigen::Map<Eigen::VectorXd>(v.data(), v.size()), model_.nq);
+}
+
+Eigen::MatrixXd symDerivatives::FootAnchorHess(const Eigen::VectorXd& x, int ee,
+                                               const Eigen::Vector3d& anchor, double w) {
+    if (!foot_anchor_functions_built_) {
+        buildFootAnchorFunctions();
+        foot_anchor_functions_built_ = true;
+    }
+    if (w == 0.0) return Eigen::MatrixXd::Zero(nx_, nx_);
+    Eigen::VectorXd x_pin = convertMuJoCoToPinocchio(x, model_.nq);
+    std::vector<double> x_vec(x_pin.data(), x_pin.data() + x_pin.size());
+    ::casadi::DM out = foot_anchor_hess_fn_[ee](::casadi::DMVector{
+        ::casadi::DM(x_vec), ::casadi::DM({anchor(0), anchor(1), anchor(2)}), ::casadi::DM(w)})[0];
+    std::vector<double> v = out.get_elements();
+    Eigen::MatrixXd hess = Eigen::Map<Eigen::MatrixXd>(v.data(), nx_, nx_);
+    hess = 0.5 * (hess + hess.transpose());
+    return convertPinocchioHessianToMuJoCo(hess, model_.nq);
+}
+
 // ============================================================
 // Walk cost  (DeepMind walk.cc:125-148)
 // ============================================================

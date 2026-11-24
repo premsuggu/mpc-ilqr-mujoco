@@ -139,6 +139,47 @@ int main() {
     expectTrue(maxAbsDiffA < tol, "A sub-block matches MuJoCo's native mjd_transitionFD (tol=" + std::to_string(tol) + ")");
     expectTrue(maxAbsDiffB < tol, "B sub-block matches MuJoCo's native mjd_transitionFD (tol=" + std::to_string(tol) + ")");
 
+    // --- (c) Configured fd_tolerance is actually honored (docs/work-log.md Phase 30) --------
+    // linearizeDynamicsFD's `eps` parameter used to default to 1e-5, so the configured
+    // fd_tolerance_ was never used by the iLQR call site (which passes no eps). With no explicit
+    // eps, the result must now equal an explicit call with the configured value, and differ
+    // from a call with a different epsilon.
+    {
+        const double eps_cfg = 1e-4;
+        robot.setFiniteDiffParams(eps_cfg, /*fd_mode=*/0);
+        Eigen::MatrixXd A_default, B_default, A_explicit, B_explicit, A_other, B_other;
+        robot.linearizeDynamicsFD(x, u, A_default, B_default);            // no eps -> configured
+        robot.linearizeDynamicsFD(x, u, A_explicit, B_explicit, eps_cfg);
+        robot.linearizeDynamicsFD(x, u, A_other, B_other, 1e-5);
+        expectTrue((A_default - A_explicit).cwiseAbs().maxCoeff() == 0.0 &&
+                   (B_default - B_explicit).cwiseAbs().maxCoeff() == 0.0,
+                   "linearizeDynamicsFD with no eps uses the configured fd_tolerance");
+        expectTrue((A_default - A_other).cwiseAbs().maxCoeff() > 0.0,
+                   "configured fd_tolerance changes the result vs a different eps (not ignored)");
+        robot.setFiniteDiffParams(eps, /*fd_mode=*/0);
+    }
+
+    // --- (d) computeGravComp maps each actuator to its own DOF (ac6c8e8 / Phase 30) ----------
+    // main/humanoid_mpc.cpp's failure fallback now calls this instead of indexing qfrc_bias[i+6].
+    {
+        const mjModel* m = robot.model();
+        Eigen::VectorXd x_stand(nx);
+        x_stand.head(nq) = Eigen::Map<const Eigen::VectorXd>(m->qpos0, nq);
+        x_stand(2) = 1.0;
+        x_stand(nq + 6) = 0.3;  // nonzero joint velocity so Coriolis terms are nonzero too
+        x_stand.tail(nv - 7).setConstant(0.1);
+        robot.setState(x_stand);
+        Eigen::VectorXd ugrav;
+        robot.computeGravComp(ugrav);
+        expectTrue(ugrav.size() == nu, "computeGravComp returns nu entries");
+        double max_err = 0.0;
+        for (int i = 0; i < nu; ++i) {
+            int dof = m->jnt_dofadr[m->actuator_trnid[2 * i]];
+            max_err = std::max(max_err, std::abs(ugrav(i) - robot.data()->qfrc_bias[dof]));
+        }
+        expectTrue(max_err == 0.0, "computeGravComp(i) == qfrc_bias[jnt_dofadr[actuator_trnid[i]]]");
+    }
+
     if (g_failures > 0) {
         std::cerr << g_failures << " check(s) failed." << std::endl;
         return 1;

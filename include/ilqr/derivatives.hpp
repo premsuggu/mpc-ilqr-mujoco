@@ -166,6 +166,16 @@ public:
     Eigen::MatrixXd PelvisFeetHess(const Eigen::VectorXd& x, double w);
 
     /**
+     * @brief Stance-foot anchoring cost w * rho(p_foot(x) - anchor), rho = "foot_anchor" norm.
+     * p_foot is the world position of the foot body frame (same bodies as Pelvis/Feet, from
+     * config); ee 0 = left, 1 = right. Gradient exact, Hessian Gauss-Newton. The anchor is a
+     * plain numeric parameter (frozen by iLQR per iteration), so value and gradient agree.
+     * See docs/work-log.md Phase 30 (plan Step D).
+     */
+    Eigen::VectorXd FootAnchorGrad(const Eigen::VectorXd& x, int ee, const Eigen::Vector3d& anchor, double w);
+    Eigen::MatrixXd FootAnchorHess(const Eigen::VectorXd& x, int ee, const Eigen::Vector3d& anchor, double w);
+
+    /**
      * @brief Set body names for the Walk cost (4 forward-dir bodies + waist_lower for com_vel).
      * DeepMind walk.cc: com_vel = 0.5*(subtreelinvel(waist_lower) + framevelinvel(torso))
      * @param torso        Floating-base body, e.g. "torso"
@@ -228,6 +238,11 @@ private:
     std::string pf_foot_r_body_;  // e.g. "foot_right"
     std::string pf_foot_l_body_;  // e.g. "foot_left"
 
+    // Stance-foot anchoring cost functions, one pair per foot (index 0 = left, 1 = right)
+    ::casadi::Function foot_anchor_grad_fn_[2];
+    ::casadi::Function foot_anchor_hess_fn_[2];
+    bool foot_anchor_functions_built_ = false;
+
     // Walk cost functions (forward velocity toward speed_goal)
     ::casadi::Function walk_grad_fn_;
     ::casadi::Function walk_hess_fn_;
@@ -268,6 +283,9 @@ private:
     
     // Helper to build pelvis/feet cost functions
     void buildPelvisFeetFunctions();
+
+    // Helper to build stance-foot anchoring cost functions (both feet)
+    void buildFootAnchorFunctions();
 
     // Helper to build walk cost functions
     void buildWalkFunctions();

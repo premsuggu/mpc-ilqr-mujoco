@@ -37,6 +37,8 @@ public:
      */
     void setGravity(double g) { derivatives_.setGravity(g); }
     void setBalanceTimeConstant(double omega) { derivatives_.setBalanceTimeConstant(omega); }
+    /// Support-anchor offset in each foot body's frame (x fwd, y left), see Config.
+    void setBalanceFootOffset(const Eigen::Vector2d& offset) { balance_foot_offset_ = offset; }
     /**
      * @brief Set the current absolute simulation step, for indexing the (unwindowed)
      * contact schedule from stance-gated cost terms (balance, etc).
@@ -83,12 +85,9 @@ public:
     /**
      * @brief Per-cost-term scalar breakdown for the step actually applied (xbar_[0]/ubar_[0]),
      * recomputed at the end of every solve() call. Keys match the terms summed in
-     * computeTotalCost() at t=0: "posture", "control", "height", "velocity", "upright",
-     * "balance", "pelvis_feet", "walk". A term is present only if its weight is > 0 that step.
-     * NOTE: "joint_vel" is NOT included here because it is not included in computeTotalCost()
-     * either (its gradient/Hessian affect the backward pass, but its scalar cost never
-     * participates in the line-search accept/reject comparison — a pre-existing inconsistency,
-     * not something this getter papers over).
+     * computeTotalCost() at t=0: "posture", "control", "joint_vel", "height", "velocity",
+     * "upright", "balance", "pelvis_feet", "walk". A term is present only if its weight is > 0
+     * that step. Note this is the t=0 node only, not the horizon sum that solve() reports.
      */
     const std::map<std::string, double>& costBreakdown() const { return cost_breakdown_; }
 
@@ -101,6 +100,11 @@ public:
                                 const std::vector<Eigen::VectorXd>* prev_ubar = nullptr);
 
 private:
+    // White-box unit tests (tests/ilqr/test_cost_gradient_consistency.cpp) inspect the assembled
+    // cost gradient (lx_/lu_) against finite differences of computeTotalCost(); this keeps that
+    // access out of the public API.
+    friend class iLQRTestAccess;
+
     RobotUtils& robot_;
     derivatives::symDerivatives derivatives_;  // Symbolic derivatives system
     int N_;      // Horizon length
@@ -176,6 +180,33 @@ private:
     void addBalanceCostDerivatives(int t);
     void addPelvisFeetCostDerivatives(int t);
     void addWalkCostDerivatives(int t);
+
+    // Frozen balance support anchor (see updateSupportAnchors() in ilqr.cpp, work-log Phase 30):
+    // per horizon node, which feet are in stance and where each stance foot is planted (xy).
+    struct SupportAnchor {
+        bool left = false, right = false;
+        Eigen::Vector2d foot_l = Eigen::Vector2d::Zero();
+        Eigen::Vector2d foot_r = Eigen::Vector2d::Zero();
+        // Foot-anchor cost (Step D): 3D planted position of each stance foot body
+        Eigen::Vector3d plant_l = Eigen::Vector3d::Zero();
+        Eigen::Vector3d plant_r = Eigen::Vector3d::Zero();
+    };
+    std::vector<SupportAnchor> support_anchor_;  // size N_+1, refreshed once per iteration
+    Eigen::Vector2d balance_foot_offset_ = Eigen::Vector2d::Zero();  // foot-frame sole-center offset
+    Eigen::Vector2d footSupportPoint(const Eigen::VectorXd& x, int ee) const;
+    void updateSupportAnchors();
+    bool balanceTarget(int t, const Eigen::Vector2d& p_cp, Eigen::Vector2d& pcp) const;
+    double balanceCostAt(const Eigen::VectorXd& x, int t) const;
+
+    // Stance-foot anchoring (Step D). Memory across MPC steps of where each currently-planted
+    // foot LANDED (absolute step of landing + 3D position), so a foot that slides is pulled
+    // back rather than re-anchored where it slid to.
+    bool planted_valid_[2] = {false, false};
+    Eigen::Vector3d planted_pos_[2] = {Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero()};
+    int last_t0_seen_ = -1;
+    void updatePlantedFeet(const Eigen::VectorXd& x0);
+    double footAnchorCostAt(const Eigen::VectorXd& x, int t) const;
+    void addFootAnchorCostDerivatives(int t);
 
     // Utilities
     double computeTotalCost(const std::vector<Eigen::VectorXd>& x_traj,

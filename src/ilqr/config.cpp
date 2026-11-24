@@ -57,6 +57,10 @@ Config loadConfigFromFile(const std::string& filepath) {
         config.mpc.gravity = mpc_node["gravity"].as<std::vector<double>>();
         config.mpc.sim_steps = mpc_node["sim_steps"].as<int>();
         config.mpc.contact_impratio = mpc_node["contact_impratio"].as<double>();
+        config.mpc.control_reference = mpc_node["control_reference"].as<std::string>("zero");
+        if (config.mpc.control_reference != "zero" && config.mpc.control_reference != "joint_position") {
+            throw std::runtime_error("mpc.control_reference must be \"zero\" or \"joint_position\"");
+        }
 
         // Load cost weights
         auto costs_node = mpc_node["cost_weights"];
@@ -76,7 +80,18 @@ Config loadConfigFromFile(const std::string& filepath) {
         config.mpc.costs.W_upright     = costs_node["W_upright"].as<double>();
         config.mpc.costs.w_balance     = costs_node["w_balance"].as<double>();
         config.mpc.costs.balance_time_constant = costs_node["balance_time_constant"].as<double>(0.3);  // Default 0.3s (walk)
+        config.mpc.costs.balance_foot_offset_x = 0.0;
+        config.mpc.costs.balance_foot_offset_y = 0.0;
+        if (costs_node["balance_foot_offset"]) {
+            const YAML::Node& off = costs_node["balance_foot_offset"];
+            if (!off.IsSequence() || off.size() != 2) {
+                throw YAML::Exception(off.Mark(), "balance_foot_offset must be a 2-element list [x, y]");
+            }
+            config.mpc.costs.balance_foot_offset_x = off[0].as<double>();
+            config.mpc.costs.balance_foot_offset_y = off[1].as<double>();
+        }
         config.mpc.costs.W_pelvis_feet = costs_node["W_pelvis_feet"].as<double>(1.0);
+        config.mpc.costs.W_foot_anchor = costs_node["W_foot_anchor"].as<double>(0.0);
         config.mpc.costs.W_walk        = costs_node["W_walk"].as<double>(1.0);
         config.mpc.costs.speed_goal    = costs_node["speed_goal"].as<double>(0.0);
         

@@ -46,9 +46,18 @@ public:
      * @param fd_tol Finite difference epsilon (default: 1e-6)
      * @param fd_mode 0=forward differences, 1=centered differences (default: 0)
      */
+    void setBalanceFootOffset(const Eigen::Vector2d& offset) { ilqr_.setBalanceFootOffset(offset); }
     void setFiniteDiffParams(double fd_tol, int fd_mode) {
         ilqr_.setFiniteDiffParams(fd_tol, fd_mode);
     }
+
+    /**
+     * @brief iLQR iterations per solve() and relative-cost convergence tolerance
+     *        (YAML ilqr_settings.max_iterations / tolerance). Until Phase 31 these YAML keys
+     *        were parsed but never applied (the solver always used 10 / 1e-4).
+     */
+    void setMaxIterations(int max_iter) { ilqr_.setMaxIterations(max_iter); }
+    void setTolerance(double tol) { ilqr_.setTolerance(tol); }
     
     /**
      * @brief Configure norm parameters for all cost terms

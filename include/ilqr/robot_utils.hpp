@@ -59,9 +59,12 @@ public:
                         Eigen::VectorXd& x_next);
 
     // Finite difference linearization
+    // eps <= 0 (the default) means "use the configured fd_tolerance_" (YAML
+    // ilqr_settings.fd_tolerance). This default used to be 1e-5, which silently bypassed the
+    // configured value entirely -- fd_tolerance had no effect. See docs/work-log.md Phase 30.
     void linearizeDynamicsFD(const Eigen::VectorXd& x, const Eigen::VectorXd& u,
                              Eigen::MatrixXd& A, Eigen::MatrixXd& B,
-                             double eps = 1e-5);
+                             double eps = -1.0);
     
     // Finite difference configuration (DeepMind MJPC compatible)
     void setFiniteDiffParams(double fd_tol, int fd_mode) {
@@ -87,6 +90,8 @@ public:
     double getBalanceWeight() const { return w_balance_; }
     void setPelvisFeetWeight(double w) { w_pelvis_feet_ = w; }
     double getPelvisFeetWeight() const { return w_pelvis_feet_; }
+    void setFootAnchorWeight(double w) { w_foot_anchor_ = w; }
+    double getFootAnchorWeight() const { return w_foot_anchor_; }
     void setWalkWeight(double w)       { w_walk_ = w; }
     double getWalkWeight()       const { return w_walk_; }
     void setSpeedGoal(double sg)       { speed_goal_ = sg; }
@@ -112,6 +117,11 @@ public:
                            Eigen::VectorXd& grad_x, Eigen::VectorXd& grad_u) const;
     void constraintHessians(const Eigen::VectorXd& x, const Eigen::VectorXd& u,
                           Eigen::MatrixXd& hess_xx, Eigen::MatrixXd& hess_uu) const;
+
+    // Control reference used by the control cost and as u_ref: false (default) = zero (torque
+    // actuators); true = the reference joint positions of each actuated joint (position-servo
+    // actuators, where ctrl is a joint target). Must be set before loadReferences(). Phase 31.
+    void setControlReferenceJointPosition(bool on) { u_ref_joint_position_ = on; }
 
     // Reference trajectories
     bool loadReferences(const std::string& q_ref_path, const std::string& v_ref_path);
@@ -168,6 +178,8 @@ private:
     double w_upright_; // Upright Posture Penalty
     double w_balance_; // Balance cost weight (capture point)
     double w_pelvis_feet_; // Pelvis/Feet cost weight
+    double w_foot_anchor_ = 0.0;  // Stance-foot anchoring cost weight (Phase 30, Step D)
+    bool u_ref_joint_position_ = false;  // u_ref = reference joint positions (Phase 31)
     double w_walk_;        // Walk cost weight
     double speed_goal_;    // Target forward speed (m/s)
     std::string left_foot_body_name_;     // MuJoCo body name for left foot

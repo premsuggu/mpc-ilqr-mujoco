@@ -24,9 +24,16 @@ struct CostWeights {
     double W_height, W_vel, W_joint_vel;
     double W_upright, w_balance;
     double W_pelvis_feet;        // DeepMind "Pelvis/Feet" = 1.0
+    double W_foot_anchor;        // Stance-foot anchoring (keep planted feet where they landed); 0 = off
     double W_walk;               // DeepMind "Walk" = 1.0
     double speed_goal;           // Target forward speed (m/s); 0.0 = standing task
-    double balance_time_constant;  // omega_0: capture point time constant (0.2s stand, 0.3s walk)
+    double balance_time_constant;
+    // Balance support anchor offset, in each foot body's own frame (x forward, y left), from the
+    // foot body origin (e.g. H1's ankle joint) to the sole's center of support. YAML
+    // `balance_foot_offset: [x, y]`, default [0, 0] (= old ankle-origin behavior). For H1 the sole
+    // center is ~5 cm forward of the ankle origin (docs/work-log.md Phase 30).
+    double balance_foot_offset_x;
+    double balance_foot_offset_y;  // omega_0: capture point time constant (0.2s stand, 0.3s walk)
 };
 
 // Struct to hold MPC parameters
@@ -36,6 +43,8 @@ struct MpcParams {
     std::vector<double> gravity;
     int sim_steps;
     double contact_impratio;
+    // "zero" (default, torque actuators) or "joint_position" (position-servo actuators)
+    std::string control_reference = "zero";
     CostWeights costs;
     double joint_limit_weight;
     double torque_limit_weight;

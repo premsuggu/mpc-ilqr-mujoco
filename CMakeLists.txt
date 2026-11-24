@@ -143,6 +143,19 @@ if(BUILD_TESTS)
         target_link_libraries(test_linearize_fd GL pthread dl)
     endif()
 
+    # Unit test: actuator-aware gravity compensation + control reference (RobotUtils only;
+    # see tests/ilqr/test_actuator_control_reference.cpp and docs/work-log.md Phase 31).
+    add_executable(test_actuator_control_reference
+        src/ilqr/robot_utils.cpp
+        tests/ilqr/test_actuator_control_reference.cpp
+    )
+    target_link_libraries(test_actuator_control_reference mujoco)
+    if(UNIX AND NOT APPLE)
+        target_compile_options(test_actuator_control_reference PRIVATE -fvisibility=default)
+        target_link_options(test_actuator_control_reference PRIVATE -Wl,--no-as-needed)
+        target_link_libraries(test_actuator_control_reference GL pthread dl)
+    endif()
+
     # Unit test: symDerivatives::UprightGrad quaternion-block correctness (see
     # tests/ilqr/test_upright_gradient.cpp and docs/work-log.md Phase 19). Needs Pinocchio/CasADi
     # (symDerivatives' actual dependencies), unlike test_linearize_fd.
@@ -163,6 +176,33 @@ if(BUILD_TESTS)
         target_link_options(test_upright_gradient PRIVATE -Wl,--no-as-needed)
         target_link_libraries(test_upright_gradient GL pthread dl urdfdom_model urdfdom_world console_bridge)
     endif()
+
+    # Tests that need the full iLQR/MPC stack (RobotUtils + symDerivatives + iLQR + MPC + YAML
+    # config), linked exactly like humanoid_mpc minus Rerun/GLFW. See docs/work-log.md Phase 30.
+    function(add_ilqr_stack_test name source)
+        add_executable(${name}
+            src/ilqr/robot_utils.cpp
+            src/ilqr/config.cpp
+            src/ilqr/norm.cpp
+            src/ilqr/cost.cpp
+            src/ilqr/derivatives.cpp
+            src/ilqr/ilqr.cpp
+            src/ilqr/mpc.cpp
+            ${source}
+        )
+        target_link_libraries(${name} mujoco pinocchio_default pinocchio_parsers pinocchio_casadi
+                              casadi yaml-cpp)
+        if(UNIX AND NOT APPLE)
+            target_compile_options(${name} PRIVATE -fvisibility=default)
+            target_link_options(${name} PRIVATE -Wl,--no-as-needed)
+            target_link_libraries(${name} GL pthread dl urdfdom_model urdfdom_world console_bridge)
+        endif()
+    endfunction()
+
+    # Unit test: cost gradient (lx_/lu_) vs finite differences of computeTotalCost(), all nodes.
+    add_ilqr_stack_test(test_cost_gradient_consistency tests/ilqr/test_cost_gradient_consistency.cpp)
+    # Integration test: MPC::stepOnce reference-clock bookkeeping on success and failure.
+    add_ilqr_stack_test(test_mpc_step tests/ilqr/test_mpc_step.cpp)
 endif()
 
 # Optional profiling flag (OFF by default for zero overhead)

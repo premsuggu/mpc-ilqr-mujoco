@@ -217,6 +217,9 @@ void iLQR::computeCostQuadratics(const std::vector<Eigen::VectorXd>& x_ref,
         if (robot_.getBalanceWeight() > 0.0) {
             addBalanceCostDerivatives(t);
         }
+
+        // ADD STANCE-FOOT ANCHORING DERIVATIVES (Step D; no-op when weight is 0)
+        addFootAnchorCostDerivatives(t);
         
         // ADD PELVIS/FEET COST DERIVATIVES if weight > 0
         if (robot_.getPelvisFeetWeight() > 0.0) {
@@ -238,7 +241,18 @@ void iLQR::computeCostQuadratics(const std::vector<Eigen::VectorXd>& x_ref,
     if (robot_.getHeightWeight() > 0.0) {
         addHeightCostDerivatives(N_, height_ref_[N_](2));
     }
-    
+
+    // ADD TERMINAL VELOCITY / JOINT-VELOCITY DERIVATIVES if weight > 0.
+    // computeTotalCost() has always included both of these terms at the terminal node, but no
+    // matching derivative was ever added here -- the same value-vs-gradient mismatch class as
+    // docs/work-log.md Phase 16 (W_joint_vel > 0 in every shipped config). See Phase 30.
+    if (robot_.getVelocityWeight() > 0.0) {
+        addVelocityCostDerivatives(N_);
+    }
+    if (robot_.getJointVelWeight() > 0.0) {
+        addJointVelCostDerivatives(N_);
+    }
+
     // ADD TERMINAL UPRIGHT COST DERIVATIVES if weight > 0
     if (robot_.getUprightWeight() > 0.0) {
         addUprightCostDerivatives(N_);
@@ -248,6 +262,7 @@ void iLQR::computeCostQuadratics(const std::vector<Eigen::VectorXd>& x_ref,
     if (robot_.getBalanceWeight() > 0.0) {
         addBalanceCostDerivatives(N_);
     }
+    addFootAnchorCostDerivatives(N_);
     
     // ADD TERMINAL PELVIS/FEET COST DERIVATIVES if weight > 0
     if (robot_.getPelvisFeetWeight() > 0.0) {
@@ -316,7 +331,10 @@ void iLQR::backwardPass() {
         Qxu = lxu_[t];
         Qxu.noalias() += A_[t].transpose() * Vxx * B_[t];
         
-        // Regularization for numerical stability
+        // Regularization for numerical stability (control form, Quu + mu*I). MJPC's
+        // state-control form (Quu + mu*B'B, Qxu + mu*A'B) was tried in Phase 31 and removed:
+        // with torque actuation its large-mu limit gain -(B'B)^-1 B'A is ~1e7, i.e. it makes
+        // the feedback gains far LARGER, not smaller.
         Quu += reg_lambda_ * Eigen::MatrixXd::Identity(Quu.rows(), Quu.cols());
         
         // Check positive definiteness of Quu
@@ -335,24 +353,6 @@ void iLQR::backwardPass() {
             std::cerr << "  This indicates numerical instability (ill-conditioned Quu)" << std::endl;
             throw std::runtime_error("Backward pass failed: non-finite gains at t=" + std::to_string(t));
         }
-
-        // TEMPORARY root-cause probe (investigation only, see docs/work-log.md) -----------
-        if (getenv("ILQR_DEBUG_LS") && (t == 0 || t == 5 || t == N_ - 1)) {
-            std::cerr << std::setprecision(15)
-                      << "[BP-DEBUG] t=" << t
-                      << " lx_norm=" << lx_[t].norm()
-                      << " lu_norm=" << lu_[t].norm()
-                      << " A_norm=" << A_[t].norm()
-                      << " B_norm=" << B_[t].norm()
-                      << " Vx_in_norm=" << Vx.norm()
-                      << " Qu_norm=" << Qu.norm()
-                      << " Quu_norm=" << Quu.norm()
-                      << " llt_ok=" << (llt.info() == Eigen::Success)
-                      << " kff_norm=" << kff_[t].norm()
-                      << " reg_lambda_=" << reg_lambda_
-                      << std::endl;
-        }
-        // --------------------------------------------------------------------------------
 
         // Compute expected cost reduction (for trust region ratio)
         dV_(0) += kff_[t].dot(Qu);                     // Linear term
@@ -399,8 +399,6 @@ bool iLQR::forwardPassLineSearch(const Eigen::VectorXd& x0,
         alphas[0] = 1.0;
     }
     
-    double best_cost_seen = baseline_cost;
-    double best_alpha_seen = 0.0;
     // Line search with log-scaled alphas
     // Standard line search: start aggressive (alpha=1.0), back off if needed
     for (int i = num_line_search_steps_ - 1; i >= 0; --i) {
@@ -431,19 +429,6 @@ bool iLQR::forwardPassLineSearch(const Eigen::VectorXd& x0,
 
         // Compute cost of new trajectory
         double cost = computeTotalCost(x_new, u_new, x_ref, u_ref);
-        if (getenv("ILQR_DEBUG_LS") && getenv("ILQR_DEBUG_ALPHA")) {
-            std::cerr << std::setprecision(15)
-                      << "[ALPHA-DEBUG] alpha=" << alpha
-                      << " u_new0_norm=" << u_new[0].norm()
-                      << " ubar0_norm=" << ubar_[0].norm()
-                      << " du0_norm=" << (u_new[0]-ubar_[0]).norm()
-                      << " x_newN_norm=" << x_new[N_].norm()
-                      << " cost=" << cost
-                      << " baseline_cost=" << baseline_cost
-                      << std::endl;
-        }
-        if (cost < best_cost_seen) { best_cost_seen = cost; best_alpha_seen = alpha; }
-
         // Accept if cost decreased (simple sufficient decrease condition)
         if (cost < baseline_cost - line_search_tolerance_) {
             xbar_ = x_new;
@@ -455,14 +440,6 @@ bool iLQR::forwardPassLineSearch(const Eigen::VectorXd& x0,
     
     // If no alpha worked, line search failed
     new_cost = baseline_cost;
-    if (getenv("ILQR_DEBUG_LS")) {
-        std::cerr << std::setprecision(15)
-                  << "[LS-DEBUG] no improving alpha; baseline_cost=" << baseline_cost
-                  << " best_cost_seen=" << best_cost_seen
-                  << " diff=" << (baseline_cost - best_cost_seen)
-                  << " best_alpha=" << best_alpha_seen
-                  << " reg_lambda_=" << reg_lambda_ << " reg_max_=" << reg_max_ << std::endl;
-    }
     return false;  // CRITICAL FIX: Signal that the line search failed
 }
 
@@ -541,6 +518,127 @@ inline Eigen::Vector2d computeSupportCenter(const RobotUtils& robot, int t) {
     }
 }
 
+// ============================================================================
+// Frozen support anchor for the balance cost (docs/work-log.md Phase 30, plan Step B)
+// ============================================================================
+// Why frozen: the balance target (projected capture point, PCP) depends on where the stance
+// feet are. Since Phase 18 that was the LIVE foot position of whatever trajectory was being
+// scored, so the line-search cost VALUE could drop simply by moving a "stance" foot under the
+// capture point, while the symbolic GRADIENT treated the foot as fixed. Under real gravity this
+// made the optimizer lift and move a planted foot (T-pose, Phase 29). A foot in stance is
+// physically planted, so its anchor is where its current stance phase began:
+//   - stance continuously from now (t=0)  -> measured foot position (xbar_[0] == x0)
+//   - (re)lands later inside the horizon  -> nominal foot position at its landing node
+// Computed once per iLQR iteration from the nominal trajectory, then held fixed for that
+// iteration's cost value, line search and gradient, so all three score the same objective.
+void iLQR::updateSupportAnchors() {
+    support_anchor_.assign(N_ + 1, SupportAnchor{});
+    for (int ee = 0; ee < 2; ++ee) {
+        int phase_start = -1;  // node where the current stance phase began (-1 = in swing)
+        for (int t = 0; t <= N_; ++t) {
+            bool stance = robot_.isStance(ee, t0_global_ + t);
+            if (stance && phase_start < 0) phase_start = t;
+            if (!stance) phase_start = -1;
+            SupportAnchor& a = support_anchor_[t];
+            (ee == 0 ? a.left : a.right) = stance;
+            if (stance) {
+                (ee == 0 ? a.foot_l : a.foot_r) = footSupportPoint(xbar_[phase_start], ee);
+                // Foot-anchor target: where the foot is planted. Feet planted continuously from
+                // now use the remembered landing position (updatePlantedFeet); feet landing later
+                // in the horizon use the nominal position at their landing node.
+                (ee == 0 ? a.plant_l : a.plant_r) =
+                    (phase_start == 0 && planted_valid_[ee]) ? planted_pos_[ee]
+                                                             : robot_.computeEEPos(xbar_[phase_start], ee);
+            }
+        }
+    }
+}
+
+// Remember where each currently-planted foot landed (docs/work-log.md Phase 30, Step D).
+// Called once per solve() with the measured state, before the support anchors are built.
+// A foot keeps its remembered landing position while it stays in stance on consecutive MPC
+// steps; it is (re)planted at its measured position when a stance phase starts, or when the
+// MPC clock jumps (first call / non-consecutive step).
+void iLQR::updatePlantedFeet(const Eigen::VectorXd& x0) {
+    const bool consecutive = (last_t0_seen_ >= 0 && t0_global_ == last_t0_seen_ + 1);
+    for (int ee = 0; ee < 2; ++ee) {
+        if (!robot_.isStance(ee, t0_global_)) {
+            planted_valid_[ee] = false;
+            continue;
+        }
+        const bool was_stance = consecutive && robot_.isStance(ee, t0_global_ - 1);
+        if (!planted_valid_[ee] || !was_stance) {
+            planted_pos_[ee] = robot_.computeEEPos(x0, ee);
+            planted_valid_[ee] = true;
+        }
+    }
+    last_t0_seen_ = t0_global_;
+}
+
+// Scalar foot-anchor cost at node t against the frozen planted positions.
+double iLQR::footAnchorCostAt(const Eigen::VectorXd& x, int t) const {
+    const double w = robot_.getFootAnchorWeight();
+    if (w <= 0.0) return 0.0;
+    const SupportAnchor& a = support_anchor_[t];
+    ilqr::NormParams norm = getNormParams(norm_params_, "foot_anchor");
+    double c = 0.0;
+    if (a.left)  c += w * ilqr::applyNorm(Eigen::VectorXd(robot_.computeEEPos(x, 0) - a.plant_l), norm);
+    if (a.right) c += w * ilqr::applyNorm(Eigen::VectorXd(robot_.computeEEPos(x, 1) - a.plant_r), norm);
+    return c;
+}
+
+void iLQR::addFootAnchorCostDerivatives(int t) {
+    const double w = robot_.getFootAnchorWeight();
+    if (w <= 0.0) return;
+    const SupportAnchor& a = support_anchor_[t];
+    for (int ee = 0; ee < 2; ++ee) {
+        if (!(ee == 0 ? a.left : a.right)) continue;
+        const Eigen::Vector3d& anchor = (ee == 0) ? a.plant_l : a.plant_r;
+        lx_[t]  += derivatives_.FootAnchorGrad(xbar_[t], ee, anchor, w);
+        lxx_[t] += derivatives_.FootAnchorHess(xbar_[t], ee, anchor, w);
+    }
+}
+
+// Ground-plane support point of foot `ee` (0 = left, 1 = right): the foot body origin plus the
+// configured sole-center offset expressed in the foot's own heading (balance_foot_offset_), so
+// the balance target sits under the sole rather than at the ankle joint.
+Eigen::Vector2d iLQR::footSupportPoint(const Eigen::VectorXd& x, int ee) const {
+    Eigen::Vector2d p = robot_.computeEEPos(x, ee).head<2>();
+    if (balance_foot_offset_.isZero()) return p;
+    const std::string& body = (ee == 0) ? robot_.getLeftFootBodyName() : robot_.getRightFootBodyName();
+    Eigen::Vector2d fwd = robot_.computeBodyXAxis(x, body).head<2>();
+    double n = fwd.norm();
+    fwd = (n > 1e-9) ? Eigen::Vector2d(fwd / n) : Eigen::Vector2d(1.0, 0.0);
+    Eigen::Vector2d left(-fwd.y(), fwd.x());
+    return p + balance_foot_offset_.x() * fwd + balance_foot_offset_.y() * left;
+}
+
+// Balance target for node t given the capture point: projection of CP onto the support
+// segment between the anchored stance feet (single stance: the stance foot itself). Returns
+// false when no foot is in stance (aerial phase -> balance inactive).
+bool iLQR::balanceTarget(int t, const Eigen::Vector2d& p_cp, Eigen::Vector2d& pcp) const {
+    const SupportAnchor& a = support_anchor_[t];
+    if (!a.left && !a.right) return false;
+    const Eigen::Vector2d& l = a.left ? a.foot_l : a.foot_r;
+    const Eigen::Vector2d& r = a.right ? a.foot_r : a.foot_l;
+    pcp = computePCP(p_cp, l, r);
+    return true;
+}
+
+// Scalar balance cost w * rho(S * (CP - PCP)) at node t, against the frozen anchor.
+double iLQR::balanceCostAt(const Eigen::VectorXd& x, int t) const {
+    double S = computeSfactor(x(2));
+    if (S <= 0.0) return 0.0;
+    Eigen::Vector3d p_com = robot_.computeCoM(x);
+    Eigen::Vector2d p_cp = computeCapturePoint(x, p_com, robot_.nq(),
+                                                derivatives_.getBalanceTimeConstant());
+    Eigen::Vector2d pcp;
+    if (!balanceTarget(t, p_cp, pcp)) return 0.0;
+    Eigen::Vector2d residual = S * (p_cp - pcp);
+    return ilqr::balanceCost(residual, robot_.getBalanceWeight(),
+                             getNormParams(norm_params_, "balance"));
+}
+
 double iLQR::computeTotalCost(const std::vector<Eigen::VectorXd>& x_traj,
                              const std::vector<Eigen::VectorXd>& u_traj,
                              const std::vector<Eigen::VectorXd>& x_ref,
@@ -588,32 +686,12 @@ double iLQR::computeTotalCost(const std::vector<Eigen::VectorXd>& x_traj,
             total_cost += ilqr::uprightCost(residual, robot_.getUprightWeight(), getNormParams(norm_params_, "upright"));
         }
         
-        // Balance cost: S*(CP - PCP), DeepMind formula
+        // Balance cost: S*(CP - PCP), DeepMind formula, against the frozen support anchor
         if (robot_.getBalanceWeight() > 0.0) {
-            bool left_stance = robot_.isStance(0, t0_global_ + t);
-            bool right_stance = robot_.isStance(1, t0_global_ + t);
-
-            if (left_stance || right_stance) {
-                double S = computeSfactor(x_traj[t](2));
-                if (S > 0.0) {
-                    Eigen::Vector3d p_com = robot_.computeCoM(x_traj[t]);
-                    Eigen::Vector2d p_cp = computeCapturePoint(x_traj[t], p_com, robot_.nq(),
-                                                                derivatives_.getBalanceTimeConstant());
-                    // Single-stance: both segment endpoints collapse to the stance foot.
-                    // Uses the ACTUAL current foot position (computeEEPos), not the static
-                    // reference trajectory's (getEEReference) -- see docs/work-log.md Phase 18:
-                    // the support-polygon anchor must track where the feet really are during
-                    // walking, not where a pre-recorded reference assumed they'd be.
-                    Eigen::Vector2d foot_l = left_stance  ? robot_.computeEEPos(x_traj[t], 0).head<2>()
-                                                          : robot_.computeEEPos(x_traj[t], 1).head<2>();
-                    Eigen::Vector2d foot_r = right_stance ? robot_.computeEEPos(x_traj[t], 1).head<2>()
-                                                          : robot_.computeEEPos(x_traj[t], 0).head<2>();
-                    Eigen::Vector2d pcp = computePCP(p_cp, foot_l, foot_r);
-                    Eigen::Vector2d residual = S * (p_cp - pcp);
-                    total_cost += ilqr::balanceCost(residual, robot_.getBalanceWeight(), getNormParams(norm_params_, "balance"));
-                }
-            }
+            total_cost += balanceCostAt(x_traj[t], t);
         }
+        // Stance-foot anchoring (Step D)
+        total_cost += footAnchorCostAt(x_traj[t], t);
         // Pelvis/Feet cost: 0.5*(z_foot_r+z_foot_l) - z_pelvis - 0.2 (RectifyLoss, one-sided)
         if (robot_.getPelvisFeetWeight() > 0.0) {
             double z_pelvis = robot_.computeBodyZPos(x_traj[t], robot_.getPelvisBodyName());
@@ -671,25 +749,9 @@ double iLQR::computeTotalCost(const std::vector<Eigen::VectorXd>& x_traj,
     
     // Terminal balance cost: S*(CP - PCP)
     if (robot_.getBalanceWeight() > 0.0) {
-        bool left_stance = robot_.isStance(0, t0_global_ + N_);
-        bool right_stance = robot_.isStance(1, t0_global_ + N_);
-        
-        if (left_stance || right_stance) {
-            double S = computeSfactor(x_traj[N_](2));
-            if (S > 0.0) {
-                Eigen::Vector3d p_com = robot_.computeCoM(x_traj[N_]);
-                Eigen::Vector2d p_cp = computeCapturePoint(x_traj[N_], p_com, robot_.nq(),
-                                                            derivatives_.getBalanceTimeConstant());
-                Eigen::Vector2d foot_l = left_stance  ? robot_.computeEEPos(x_traj[N_], 0).head<2>()
-                                                      : robot_.computeEEPos(x_traj[N_], 1).head<2>();
-                Eigen::Vector2d foot_r = right_stance ? robot_.computeEEPos(x_traj[N_], 1).head<2>()
-                                                      : robot_.computeEEPos(x_traj[N_], 0).head<2>();
-                Eigen::Vector2d pcp = computePCP(p_cp, foot_l, foot_r);
-                Eigen::Vector2d residual = S * (p_cp - pcp);
-                total_cost += ilqr::balanceCost(residual, robot_.getBalanceWeight(), getNormParams(norm_params_, "balance"));
-            }
-        }
+        total_cost += balanceCostAt(x_traj[N_], N_);
     }
+    total_cost += footAnchorCostAt(x_traj[N_], N_);
 
     // Terminal Pelvis/Feet cost
     if (robot_.getPelvisFeetWeight() > 0.0) {
@@ -699,8 +761,12 @@ double iLQR::computeTotalCost(const std::vector<Eigen::VectorXd>& x_traj,
         double residual = 0.5*(z_foot_r + z_foot_l) - z_pelvis - 0.2;
         total_cost += ilqr::PelvisFeetCost(residual, robot_.getPelvisFeetWeight(), getNormParams(norm_params_, "pelvis_feet"));
     }
-    // Terminal walk cost
-    // Terminal walk cost: DeepMind exact formula (walk.cc:138-143)
+    // Terminal walk cost: S*(v_forward - speed_goal).
+    // Uses the base (free-joint) xy velocity, exactly like the running walk cost above and the
+    // symbolic WalkGrad/WalkHess (derivatives.cpp buildWalkFunctions). This previously used
+    // DeepMind's 0.5*(subtree_linvel(waist_lower) + base_vel) here only, so the terminal VALUE
+    // scored a different velocity than both the running value and the gradient (Phase-16 class
+    // mismatch whenever W_walk > 0). See docs/work-log.md Phase 30.
     if (robot_.getWalkWeight() > 0.0) {
         double S = computeSfactor(x_traj[N_](2));
         if (S > 0.0) {
@@ -711,10 +777,8 @@ double iLQR::computeTotalCost(const std::vector<Eigen::VectorXd>& x_traj,
               + robot_.computeBodyXAxis(x_traj[N_], robot_.getLeftFootBodyName()).head<2>();
             double fnorm = fsum.norm();
             if (fnorm < 1e-6) fnorm = 1.0;
-            Eigen::Vector2d forward   = fsum / fnorm;
-            Eigen::Vector2d waist_vel = robot_.computeSubtreeLinVel2d(x_traj[N_], robot_.getWaistLowerBodyName());
-            Eigen::Vector2d torso_vel = x_traj[N_].segment(robot_.nq(), 2);
-            Eigen::Vector2d com_vel   = 0.5 * (waist_vel + torso_vel);
+            Eigen::Vector2d forward = fsum / fnorm;
+            Eigen::Vector2d com_vel = x_traj[N_].segment(robot_.nq(), 2);
             double residual = S * (com_vel.dot(forward) - robot_.getSpeedGoal());
             total_cost += ilqr::WalkCost(residual, robot_.getWalkWeight(), getNormParams(norm_params_, "walk"));
         }
@@ -764,24 +828,10 @@ void iLQR::computeCostBreakdown() {
                                                         getNormParams(norm_params_, "upright"));
     }
     if (robot_.getBalanceWeight() > 0.0) {
-        bool left_stance = robot_.isStance(0, t0_global_ + t);
-        bool right_stance = robot_.isStance(1, t0_global_ + t);
-        if (left_stance || right_stance) {
-            double S = computeSfactor(xbar_[t](2));
-            if (S > 0.0) {
-                Eigen::Vector3d p_com = robot_.computeCoM(xbar_[t]);
-                Eigen::Vector2d p_cp = computeCapturePoint(xbar_[t], p_com, robot_.nq(),
-                                                            derivatives_.getBalanceTimeConstant());
-                Eigen::Vector2d foot_l = left_stance  ? robot_.computeEEPos(xbar_[t], 0).head<2>()
-                                                      : robot_.computeEEPos(xbar_[t], 1).head<2>();
-                Eigen::Vector2d foot_r = right_stance ? robot_.computeEEPos(xbar_[t], 1).head<2>()
-                                                      : robot_.computeEEPos(xbar_[t], 0).head<2>();
-                Eigen::Vector2d pcp = computePCP(p_cp, foot_l, foot_r);
-                Eigen::Vector2d residual = S * (p_cp - pcp);
-                cost_breakdown_["balance"] = ilqr::balanceCost(residual, robot_.getBalanceWeight(),
-                                                                getNormParams(norm_params_, "balance"));
-            }
-        }
+        cost_breakdown_["balance"] = balanceCostAt(xbar_[t], t);
+    }
+    if (robot_.getFootAnchorWeight() > 0.0) {
+        cost_breakdown_["foot_anchor"] = footAnchorCostAt(xbar_[t], t);
     }
     if (robot_.getPelvisFeetWeight() > 0.0) {
         double z_pelvis = robot_.computeBodyZPos(xbar_[t], robot_.getPelvisBodyName());
@@ -826,6 +876,12 @@ bool iLQR::solve(const Eigen::VectorXd& x0,
     
     // Store height reference
     height_ref_ = height_ref;
+
+    // Balance support anchors must exist before ANY cost evaluation; refreshed every iteration
+    // below (after the nominal rollout) and then held fixed for that iteration.
+    xbar_[0] = x0;
+    updatePlantedFeet(x0);
+    updateSupportAnchors();
 
 #ifdef ENABLE_PROFILING
     auto t_cost_start = std::chrono::steady_clock::now();
@@ -872,6 +928,14 @@ bool iLQR::solve(const Eigen::VectorXd& x0,
 #else
             forwardRolloutNominal();
 #endif
+            // Freeze this iteration's balance support anchor (value, line search and gradient
+            // all score against it). The baseline cost is recomputed inside the line search, so
+            // re-anchoring between iterations never mixes anchors within one comparison.
+            updateSupportAnchors();
+            // Re-baseline on the freshly rolled-out nominal under this iteration's anchor, so the
+            // trust-region ratio and convergence test below compare like with like.
+            previous_cost = computeTotalCost(xbar_, ubar_, x_ref, u_ref);
+            current_cost = previous_cost;
 
             // Linearize dynamics & cost
 #ifdef ENABLE_PROFILING
@@ -1091,28 +1155,21 @@ void iLQR::addBalanceCostDerivatives(int t) {
     const double w_balance = robot_.getBalanceWeight();
     if (w_balance <= 0.0) return;
     
-    bool left_stance  = robot_.isStance(0, t0_global_ + t);  // ee_idx=0 is left foot
-    bool right_stance = robot_.isStance(1, t0_global_ + t);  // ee_idx=1 is right foot
-    if (!left_stance && !right_stance) return;  // aerial phase
-    
     // Standing factor S: gates balance cost (DeepMind walk.cc formula)
-    double S = computeSfactor(xbar_[t](2));     // x[2] = torso z in MuJoCo state
+    double S = computeSfactor(xbar_[t](2));     // x[2] = base z in MuJoCo state
     if (S <= 0.0) return;                       // crouching — zero contribution
-    
-    // Capture point: com_xy + 0.3 * base_vel_xy (world frame, MuJoCo x[nq+0/1])
+
+    // Capture point: com_xy + omega_0 * base_vel_xy (world frame, MuJoCo x[nq+0/1])
     Eigen::Vector3d p_com = robot_.computeCoM(xbar_[t]);
     Eigen::Vector2d p_cp = computeCapturePoint(xbar_[t], p_com, robot_.nq(),
                                                 derivatives_.getBalanceTimeConstant());
-    
-    // Projected capture point onto foot segment (single-stance: both endpoints = stance foot).
-    // Actual current foot position (computeEEPos), not the static reference (getEEReference) --
-    // see the running-cost block in computeTotalCost() above for why.
-    Eigen::Vector2d foot_l = left_stance  ? robot_.computeEEPos(xbar_[t], 0).head<2>()
-                                          : robot_.computeEEPos(xbar_[t], 1).head<2>();
-    Eigen::Vector2d foot_r = right_stance ? robot_.computeEEPos(xbar_[t], 1).head<2>()
-                                          : robot_.computeEEPos(xbar_[t], 0).head<2>();
-    Eigen::Vector2d pcp = computePCP(p_cp, foot_l, foot_r);
-    
+
+    // Target on the FROZEN support anchor -- the same one computeTotalCost() scores against
+    // (see balanceTarget()/updateSupportAnchors()). With the anchor fixed, the symbolic gradient
+    // (which treats pcp as a constant parameter) is the true gradient of the cost value.
+    Eigen::Vector2d pcp;
+    if (!balanceTarget(t, p_cp, pcp)) return;   // no stance foot at this node (aerial phase)
+
     // Effective weight absorbs S^2 since residual = S*(CP-PCP) and norm is applied to residual
     // d/dx[w * rho(S*r)]  ≈  d/dx[(S^2 * w) * rho(r)]  at the linearization point
     double effective_weight = w_balance * S * S;

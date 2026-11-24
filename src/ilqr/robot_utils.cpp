@@ -518,8 +518,15 @@ bool RobotUtils::loadReferences(const std::string& q_ref_path, const std::string
         
         x_ref_full_.push_back(x_ref);
         
-        // Zero control reference
-        u_ref_full_.push_back(Eigen::VectorXd::Zero(nu_));
+        // Control reference: zero (torque actuators), or the reference position of each
+        // actuated joint (position-servo actuators: ctrl is a joint target).
+        Eigen::VectorXd u_ref = Eigen::VectorXd::Zero(nu_);
+        if (u_ref_joint_position_) {
+            for (int i = 0; i < nu_; ++i) {
+                u_ref(i) = q_vals[model_->jnt_qposadr[model_->actuator_trnid[i * 2]]];
+            }
+        }
+        u_ref_full_.push_back(u_ref);
         
         // Compute CoM and end-effector references for this state
         mjData* temp_data = mj_makeData(model_);
@@ -1050,18 +1057,27 @@ void RobotUtils::computeGravComp(Eigen::VectorXd& ugrav) const {
     mjData* temp_data = const_cast<mjData*>(data_);
     mj_forward(model_, temp_data);
     
-    // Extract gravity compensation torques from qfrc_bias
+    // Control that makes each actuator produce its joint's qfrc_bias (gravity + Coriolis +
+    // centrifugal). MuJoCo's affine actuator law is
+    //     force = gain0 * ctrl + bias0 + bias1 * q + bias2 * qdot
+    // so ctrl = (qfrc_bias - bias0 - bias1*q - bias2*qdot) / gain0. For a plain <motor>
+    // (gain0 = 1, bias = 0) this is exactly qfrc_bias, as before; for a <position kp kv> servo
+    // it is the joint TARGET that holds the current pose (q + qfrc_bias/kp at rest). Phase 31.
     for (int i = 0; i < nu_; ++i) {
-        // Map actuator index to joint index
         int joint_id = model_->actuator_trnid[i * 2];
         int dof_addr = model_->jnt_dofadr[joint_id];
-        
-        // qfrc_bias contains gravity + Coriolis + centrifugal forces
-        if (dof_addr >= 0 && dof_addr < model_->nv) {
-            ugrav(i) = temp_data->qfrc_bias[dof_addr];
-        } else {
+        int qpos_addr = model_->jnt_qposadr[joint_id];
+        if (dof_addr < 0 || dof_addr >= model_->nv) {
             ugrav(i) = 0.0;
+            continue;
         }
+        const mjtNum* g = model_->actuator_gainprm + i * mjNGAIN;
+        const mjtNum* b = model_->actuator_biasprm + i * mjNBIAS;
+        double force = temp_data->qfrc_bias[dof_addr];
+        if (model_->actuator_biastype[i] == mjBIAS_AFFINE) {
+            force -= b[0] + b[1] * temp_data->qpos[qpos_addr] + b[2] * temp_data->qvel[dof_addr];
+        }
+        ugrav(i) = (model_->actuator_gaintype[i] == mjGAIN_FIXED && g[0] != 0.0) ? force / g[0] : force;
     }
 }
 
