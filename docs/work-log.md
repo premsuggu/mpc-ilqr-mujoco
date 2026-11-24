@@ -650,3 +650,7 @@ User approved the revised walking plan (MJPC-style costs, stepping in place, the
 Tests: Scenario 10 (a2) reference with a built-in lift -> no double bump; (a3) foot 2 cm up at stance onset -> planted at reference height. Real-gravity suite re-run on the fixed code: ALL PASS (unchanged).
 
 **Result: stepping in place works for 5 s** (line feet, sway reference, fixes, no base-position tracking): all-feet balance — 500/500 steps, 6 swings, apex >= 4.5 cm, max tilt 1.81deg, slip 5.7 mm, lift 4.8 mm, no fall; stance balance — tilt 2.65deg, apex >= 4.6 cm, slip 4.4 mm, no fall. Only failing check: base wander 12-13.5 cm over 5 s (each step lands slightly off; footholds are not tied to the reference xy). 10 s runs in progress.
+
+**10 s stepping in place (11 s generated reference, 1000 steps):** `balance_support: stance` (`W_gait` 1e4) — **no fall: 14 swings, apex >= 4.6 cm, max tilt 2.65deg, slip 7.1 mm, lift 4.6 mm, height err 1.9 cm**; base wander bounded (max 14 cm, oscillating, not growing). `all_feet` (`W_gait` 3e4) drifts steadily to one side and falls at ~8 s. Stance support is the one to build walking on. Remaining gap: footholds are not tied to the reference xy (each landing lands slightly off), which is the base wander.
+
+Not committed, pending the user's decision: the two-sphere line-foot model (scratchpad `model_2sph/`; the full standing/T-pose/push suite also passes on it) and the stepping-reference generator + generated data (`make_step_ref.py`, `data/sipn*`).
