@@ -176,6 +176,15 @@ public:
     Eigen::MatrixXd FootAnchorHess(const Eigen::VectorXd& x, int ee, const Eigen::Vector3d& anchor, double w);
 
     /**
+     * @brief Swing-foot height (gait) cost w * rho(z_foot(x) - h), rho = "gait" norm.
+     * z_foot is the world height of the same foot body frame as FootAnchor*; h is a numeric
+     * per-node target (swing bump) supplied by iLQR. Gradient exact, Hessian Gauss-Newton.
+     * See docs/work-log.md Phase 33.
+     */
+    Eigen::VectorXd FootHeightGrad(const Eigen::VectorXd& x, int ee, double h, double w);
+    Eigen::MatrixXd FootHeightHess(const Eigen::VectorXd& x, int ee, double h, double w);
+
+    /**
      * @brief Set body names for the Walk cost (4 forward-dir bodies + waist_lower for com_vel).
      * DeepMind walk.cc: com_vel = 0.5*(subtreelinvel(waist_lower) + framevelinvel(torso))
      * @param torso        Floating-base body, e.g. "torso"
@@ -242,6 +251,9 @@ private:
     ::casadi::Function foot_anchor_grad_fn_[2];
     ::casadi::Function foot_anchor_hess_fn_[2];
     bool foot_anchor_functions_built_ = false;
+    ::casadi::Function foot_height_grad_fn_[2];
+    ::casadi::Function foot_height_hess_fn_[2];
+    bool foot_height_functions_built_ = false;
 
     // Walk cost functions (forward velocity toward speed_goal)
     ::casadi::Function walk_grad_fn_;
@@ -286,6 +298,7 @@ private:
 
     // Helper to build stance-foot anchoring cost functions (both feet)
     void buildFootAnchorFunctions();
+    void buildFootHeightFunctions();
 
     // Helper to build walk cost functions
     void buildWalkFunctions();

@@ -92,6 +92,10 @@ public:
     double getPelvisFeetWeight() const { return w_pelvis_feet_; }
     void setFootAnchorWeight(double w) { w_foot_anchor_ = w; }
     double getFootAnchorWeight() const { return w_foot_anchor_; }
+    void setGaitWeight(double w) { w_gait_ = w; }
+    double getGaitWeight() const { return w_gait_; }
+    void setGaitStepHeight(double h) { gait_step_height_ = h; }
+    double getGaitStepHeight() const { return gait_step_height_; }
     void setWalkWeight(double w)       { w_walk_ = w; }
     double getWalkWeight()       const { return w_walk_; }
     void setSpeedGoal(double sg)       { speed_goal_ = sg; }
@@ -180,6 +184,8 @@ private:
     double w_pelvis_feet_; // Pelvis/Feet cost weight
     double w_foot_anchor_ = 0.0;  // Stance-foot anchoring cost weight (Phase 30, Step D)
     bool u_ref_joint_position_ = false;  // u_ref = reference joint positions (Phase 31)
+    double w_gait_ = 0.0;                // swing-foot height cost weight (Phase 33)
+    double gait_step_height_ = 0.05;     // swing apex height above the reference foot height (m)
     double w_walk_;        // Walk cost weight
     double speed_goal_;    // Target forward speed (m/s)
     std::string left_foot_body_name_;     // MuJoCo body name for left foot

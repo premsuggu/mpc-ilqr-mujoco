@@ -220,6 +220,7 @@ void iLQR::computeCostQuadratics(const std::vector<Eigen::VectorXd>& x_ref,
 
         // ADD STANCE-FOOT ANCHORING DERIVATIVES (Step D; no-op when weight is 0)
         addFootAnchorCostDerivatives(t);
+        addGaitCostDerivatives(t);
         
         // ADD PELVIS/FEET COST DERIVATIVES if weight > 0
         if (robot_.getPelvisFeetWeight() > 0.0) {
@@ -263,6 +264,7 @@ void iLQR::computeCostQuadratics(const std::vector<Eigen::VectorXd>& x_ref,
         addBalanceCostDerivatives(N_);
     }
     addFootAnchorCostDerivatives(N_);
+    addGaitCostDerivatives(N_);
     
     // ADD TERMINAL PELVIS/FEET COST DERIVATIVES if weight > 0
     if (robot_.getPelvisFeetWeight() > 0.0) {
@@ -543,9 +545,13 @@ Eigen::Vector2d iLQR::referenceBalanceOffset(int t_abs) {
         ref_balance_offset_valid_.assign(xr.size(), 0);
     }
     if (!ref_balance_offset_valid_[idx]) {
-        const bool l = robot_.isStance(0, t_abs), r = robot_.isStance(1, t_abs);
+        const bool l = balance_all_feet_ || robot_.isStance(0, t_abs);
+        const bool r = balance_all_feet_ || robot_.isStance(1, t_abs);
         Eigen::Vector2d off = Eigen::Vector2d::Zero();
-        if (l || r) {
+        if (balance_all_feet_) {
+            const Eigen::Vector2d com = robot_.computeCoM(xr[idx]).head<2>();
+            off = com - 0.5 * (footSupportPoint(xr[idx], 0) + footSupportPoint(xr[idx], 1));
+        } else if (l || r) {
             const Eigen::Vector2d com = robot_.computeCoM(xr[idx]).head<2>();
             const Eigen::Vector2d fl = footSupportPoint(xr[idx], l ? 0 : 1);
             const Eigen::Vector2d fr = footSupportPoint(xr[idx], r ? 1 : 0);
@@ -570,14 +576,27 @@ void iLQR::updateSupportAnchors() {
             if (!stance) phase_start = -1;
             SupportAnchor& a = support_anchor_[t];
             (ee == 0 ? a.left : a.right) = stance;
+            if (!stance) {
+                // Swing foot: balance support point (all_feet mode) frozen at its nominal
+                // position for this iteration, and the gait height target for this node.
+                if (balance_all_feet_) (ee == 0 ? a.foot_l : a.foot_r) = footSupportPoint(xbar_[t], ee);
+                bool swing = false;
+                const double h = gaitTargetHeight(ee, t0_global_ + t, swing);
+                (ee == 0 ? a.swing_l : a.swing_r) = swing;
+                (ee == 0 ? a.gait_h_l : a.gait_h_r) = h;
+            }
             if (stance) {
                 (ee == 0 ? a.foot_l : a.foot_r) = footSupportPoint(xbar_[phase_start], ee);
                 // Foot-anchor target: where the foot is planted. Feet planted continuously from
                 // now use the remembered landing position (updatePlantedFeet); feet landing later
                 // in the horizon use the nominal position at their landing node.
-                (ee == 0 ? a.plant_l : a.plant_r) =
-                    (phase_start == 0 && planted_valid_[ee]) ? planted_pos_[ee]
-                                                             : robot_.computeEEPos(xbar_[phase_start], ee);
+                Eigen::Vector3d plant = (phase_start == 0 && planted_valid_[ee])
+                                            ? planted_pos_[ee]
+                                            : robot_.computeEEPos(xbar_[phase_start], ee);
+                if (!(phase_start == 0 && planted_valid_[ee])) {
+                    plant(2) = refFootZ(ee, t0_global_ + phase_start);  // land on the ground (see updatePlantedFeet)
+                }
+                (ee == 0 ? a.plant_l : a.plant_r) = plant;
             }
         }
     }
@@ -598,6 +617,9 @@ void iLQR::updatePlantedFeet(const Eigen::VectorXd& x0) {
         const bool was_stance = consecutive && robot_.isStance(ee, t0_global_ - 1);
         if (!planted_valid_[ee] || !was_stance) {
             planted_pos_[ee] = robot_.computeEEPos(x0, ee);
+            // Height: the reference's stance foot height, not where the foot happens to be --
+            // a foot still descending at the scheduled touchdown must not be pinned in the air.
+            planted_pos_[ee](2) = refFootZ(ee, t0_global_);
             planted_valid_[ee] = true;
         }
     }
@@ -628,6 +650,57 @@ void iLQR::addFootAnchorCostDerivatives(int t) {
     }
 }
 
+// Gait target height of foot `ee` at absolute step t_abs. If the contact schedule has the foot in
+// swing at t_abs, find that swing phase [start, end] in the schedule (searching at most 1000 steps
+// each way) and return z_ref(t_abs) + step_height * sin(pi * s), s = (t_abs - start + 1) /
+// (len + 1) in (0, 1), where z_ref is the reference foot-body height. swing = false otherwise.
+// Reference height of foot body `ee` at absolute step t_abs (clamped to the reference length).
+double iLQR::refFootZ(int ee, int t_abs) const {
+    const int n_ref = (int)robot_.ee_pos_ref_full_.size();
+    return n_ref > 0 ? robot_.ee_pos_ref_full_[std::clamp(t_abs, 0, n_ref - 1)][ee](2) : 0.0;
+}
+
+double iLQR::gaitTargetHeight(int ee, int t_abs, bool& swing) const {
+    swing = false;
+    if (robot_.getGaitWeight() <= 0.0 || robot_.isStance(ee, t_abs)) return 0.0;
+    int start = t_abs, end = t_abs;
+    while (start > 0 && t_abs - start < 1000 && !robot_.isStance(ee, start - 1)) --start;
+    while (end - t_abs < 1000 && !robot_.isStance(ee, end + 1)) ++end;
+    const int len = end - start + 1;
+    const double s = double(t_abs - start + 1) / double(len + 1);
+    swing = true;
+    // Base height = the reference foot height at the last STANCE step before this swing (not at
+    // t_abs: a reference that already contains a swing lift would otherwise double the bump).
+    return refFootZ(ee, start - 1) + robot_.getGaitStepHeight() * std::sin(M_PI * s);
+}
+
+double iLQR::gaitCostAt(const Eigen::VectorXd& x, int t) const {
+    const double w = robot_.getGaitWeight();
+    if (w <= 0.0) return 0.0;
+    const SupportAnchor& a = support_anchor_[t];
+    ilqr::NormParams norm = getNormParams(norm_params_, "gait");
+    double c = 0.0;
+    for (int ee = 0; ee < 2; ++ee) {
+        if (!(ee == 0 ? a.swing_l : a.swing_r)) continue;
+        Eigen::VectorXd r(1);
+        r(0) = robot_.computeEEPos(x, ee)(2) - (ee == 0 ? a.gait_h_l : a.gait_h_r);
+        c += w * ilqr::applyNorm(r, norm);
+    }
+    return c;
+}
+
+void iLQR::addGaitCostDerivatives(int t) {
+    const double w = robot_.getGaitWeight();
+    if (w <= 0.0) return;
+    const SupportAnchor& a = support_anchor_[t];
+    for (int ee = 0; ee < 2; ++ee) {
+        if (!(ee == 0 ? a.swing_l : a.swing_r)) continue;
+        const double h = (ee == 0) ? a.gait_h_l : a.gait_h_r;
+        lx_[t]  += derivatives_.FootHeightGrad(xbar_[t], ee, h, w);
+        lxx_[t] += derivatives_.FootHeightHess(xbar_[t], ee, h, w);
+    }
+}
+
 // Ground-plane support point of foot `ee` (0 = left, 1 = right): the foot body origin plus the
 // configured sole-center offset expressed in the foot's own heading (balance_foot_offset_), so
 // the balance target sits under the sole rather than at the ankle joint.
@@ -647,6 +720,12 @@ Eigen::Vector2d iLQR::footSupportPoint(const Eigen::VectorXd& x, int ee) const {
 // false when no foot is in stance (aerial phase -> balance inactive).
 bool iLQR::balanceTarget(int t, const Eigen::Vector2d& p_cp, Eigen::Vector2d& pcp) const {
     const SupportAnchor& a = support_anchor_[t];
+    if (balance_all_feet_) {
+        // MJPC legged-gait Balance: capture point vs the average of all feet, every node
+        // (stance feet anchored, swing feet at their frozen nominal position).
+        pcp = 0.5 * (a.foot_l + a.foot_r) + a.target_offset;
+        return true;
+    }
     if (!a.left && !a.right) return false;
     const Eigen::Vector2d& l = a.left ? a.foot_l : a.foot_r;
     const Eigen::Vector2d& r = a.right ? a.foot_r : a.foot_l;
@@ -721,6 +800,7 @@ double iLQR::computeTotalCost(const std::vector<Eigen::VectorXd>& x_traj,
         }
         // Stance-foot anchoring (Step D)
         total_cost += footAnchorCostAt(x_traj[t], t);
+        total_cost += gaitCostAt(x_traj[t], t);
         // Pelvis/Feet cost: 0.5*(z_foot_r+z_foot_l) - z_pelvis - 0.2 (RectifyLoss, one-sided)
         if (robot_.getPelvisFeetWeight() > 0.0) {
             double z_pelvis = robot_.computeBodyZPos(x_traj[t], robot_.getPelvisBodyName());
@@ -781,6 +861,7 @@ double iLQR::computeTotalCost(const std::vector<Eigen::VectorXd>& x_traj,
         total_cost += balanceCostAt(x_traj[N_], N_);
     }
     total_cost += footAnchorCostAt(x_traj[N_], N_);
+    total_cost += gaitCostAt(x_traj[N_], N_);
 
     // Terminal Pelvis/Feet cost
     if (robot_.getPelvisFeetWeight() > 0.0) {
@@ -861,6 +942,9 @@ void iLQR::computeCostBreakdown() {
     }
     if (robot_.getFootAnchorWeight() > 0.0) {
         cost_breakdown_["foot_anchor"] = footAnchorCostAt(xbar_[t], t);
+    }
+    if (robot_.getGaitWeight() > 0.0) {
+        cost_breakdown_["gait"] = gaitCostAt(xbar_[t], t);
     }
     if (robot_.getPelvisFeetWeight() > 0.0) {
         double z_pelvis = robot_.computeBodyZPos(xbar_[t], robot_.getPelvisBodyName());

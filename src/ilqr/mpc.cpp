@@ -312,7 +312,7 @@ void MPC::enableOptimalTrajectoryLogging(const std::string& base_path) {
     cost_breakdown_file_.open(cost_filename, std::ios::out | std::ios::trunc);
     if (cost_breakdown_file_.is_open()) {
         cost_breakdown_file_ << "step,time_sec,total_cost,"
-                              << "posture,control,joint_vel,height,velocity,upright,balance,pelvis_feet,walk,foot_anchor"
+                              << "posture,control,joint_vel,height,velocity,upright,balance,pelvis_feet,walk,foot_anchor,gait"
                               << std::endl;
     } else {
         std::cerr << "Failed to open cost breakdown file: " << cost_filename << std::endl;
@@ -365,7 +365,7 @@ void MPC::logAppliedOptimal(const Eigen::VectorXd& x_applied, const Eigen::Vecto
     // Write per-term cost breakdown for this applied step (see iLQR::costBreakdown())
     if (cost_breakdown_file_.is_open()) {
         static const char* kTerms[] = {"posture", "control", "joint_vel", "height", "velocity",
-                                       "upright", "balance", "pelvis_feet", "walk", "foot_anchor"};
+                                       "upright", "balance", "pelvis_feet", "walk", "foot_anchor", "gait"};
         const auto& breakdown = ilqr_.costBreakdown();
         cost_breakdown_file_ << t_idx_ << "," << (t_idx_ * dt_) << "," << last_solve_cost_;
         for (const char* term : kTerms) {

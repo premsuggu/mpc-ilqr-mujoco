@@ -11,11 +11,13 @@ task", rather than the solver's own success flag (which stays true even for a fa
   drift        max horizontal base displacement from its start (m)   [static tasks only]
   foot slip    max horizontal motion of a foot while the contact schedule says it is in stance
   foot lift    max rise of a foot above its height at stance onset, while in stance
+  swing apex   [--gait] every completed swing phase lifts its foot by >= --min-apex-frac x
+               cost_weights.gait_step_height above its lift-off height (stepping actually happens)
 
 Usage (run from the repo root, humanoid-mpc conda env active):
     python tests/tools/evaluate_run.py <config.yaml> [--log run_log.txt] [--static]
         [--max-tilt 5] [--max-height-err 0.03] [--max-drift 0.05]
-        [--max-slip 0.01] [--max-lift 0.01]
+        [--max-slip 0.01] [--max-lift 0.01] [--gait [--min-apex-frac 0.5]]
 
 Exit code 0 = all checks pass, 1 = at least one failed, 2 = could not evaluate.
 """
@@ -70,6 +72,28 @@ def foot_metrics(model, q, feet, contacts):
     return slip, lift
 
 
+def swing_apexes(model, q, feet, contacts):
+    """Max rise of each foot above its lift-off height for every swing phase that ends (lands)
+    within the run. Returns a list of (foot, start, end, rise)."""
+    data = mujoco.MjData(model)
+    ids = [model.body(name).id for name in feet]
+    z = np.zeros((len(q), len(ids)))
+    for k, qk in enumerate(q):
+        data.qpos[:] = qk
+        mujoco.mj_kinematics(model, data)
+        z[k] = data.xpos[ids][:, 2]
+    out = []
+    for f in range(len(ids)):
+        start = None
+        for k in range(1, len(q)):
+            if not contacts[k, f] and contacts[k - 1, f]:
+                start = k
+            elif contacts[k, f] and not contacts[k - 1, f] and start is not None:
+                out.append((f, start, k, float(z[start:k, f].max() - z[start - 1, f])))
+                start = None
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("config")
@@ -80,6 +104,8 @@ def main():
     ap.add_argument("--max-drift", type=float, default=0.05)
     ap.add_argument("--max-slip", type=float, default=0.01)
     ap.add_argument("--max-lift", type=float, default=0.01)
+    ap.add_argument("--gait", action="store_true", help="stepping task: also check swing apexes")
+    ap.add_argument("--min-apex-frac", type=float, default=0.5)
     args = ap.parse_args()
 
     cfg = yaml.safe_load(open(args.config))
@@ -120,6 +146,14 @@ def main():
         ("foot lift", lift <= args.max_lift, f"max {lift:.4f} m (<= {args.max_lift})"),
         ("no NaN", nans == 0, f"{nans} NaN mentions in log"),
     ]
+    if args.gait:
+        h = float(_find_key(cfg, "gait_step_height") or 0.05)
+        sw = swing_apexes(model, q, feet, contacts)
+        need = args.min_apex_frac * h
+        low = [a for a in sw if a[3] < need]
+        detail = (f"{len(sw)} swings, min apex {min(a[3] for a in sw):.4f} m (>= {need:.3f})"
+                  if sw else "no completed swing phase")
+        checks.append(("swing apex", bool(sw) and not low, detail))
     if args.static:
         checks.append(("drift", drift.max() <= args.max_drift,
                        f"max {drift.max():.4f} m (<= {args.max_drift})"))

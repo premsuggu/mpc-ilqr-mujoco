@@ -25,6 +25,13 @@ struct CostWeights {
     double W_upright, w_balance;
     double W_pelvis_feet;        // DeepMind "Pelvis/Feet" = 1.0
     double W_foot_anchor;        // Stance-foot anchoring (keep planted feet where they landed); 0 = off
+    // Swing-foot height (gait) cost, MJPC-style: during each swing phase of the contact schedule
+    // the foot body height tracks z_ref + gait_step_height * sin(pi * s), s in (0,1). 0 = off.
+    double W_gait = 0.0;
+    double gait_step_height = 0.05;
+    // Balance support (YAML `balance_support`): "stance" (default: target on the stance feet
+    // only) or "all_feet" (MJPC legged gaits: target = midpoint of both feet at every node).
+    std::string balance_support = "stance";
     double W_walk;               // DeepMind "Walk" = 1.0
     double speed_goal;           // Target forward speed (m/s); 0.0 = standing task
     double balance_time_constant;

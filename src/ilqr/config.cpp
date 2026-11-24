@@ -96,6 +96,12 @@ Config loadConfigFromFile(const std::string& filepath) {
         }
         config.mpc.costs.W_pelvis_feet = costs_node["W_pelvis_feet"].as<double>(1.0);
         config.mpc.costs.W_foot_anchor = costs_node["W_foot_anchor"].as<double>(0.0);
+        config.mpc.costs.W_gait = costs_node["W_gait"].as<double>(0.0);
+        config.mpc.costs.gait_step_height = costs_node["gait_step_height"].as<double>(0.05);
+        config.mpc.costs.balance_support = costs_node["balance_support"].as<std::string>("stance");
+        if (config.mpc.costs.balance_support != "stance" && config.mpc.costs.balance_support != "all_feet") {
+            throw std::runtime_error("cost_weights.balance_support must be \"stance\" or \"all_feet\"");
+        }
         config.mpc.costs.W_walk        = costs_node["W_walk"].as<double>(1.0);
         config.mpc.costs.speed_goal    = costs_node["speed_goal"].as<double>(0.0);
         

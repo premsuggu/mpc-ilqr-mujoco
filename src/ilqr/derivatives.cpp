@@ -841,6 +841,71 @@ Eigen::MatrixXd symDerivatives::FootAnchorHess(const Eigen::VectorXd& x, int ee,
     return convertPinocchioHessianToMuJoCo(hess, model_.nq);
 }
 
+// ============================================================================
+// Swing-foot height (gait) cost (docs/work-log.md Phase 33)
+// ============================================================================
+void symDerivatives::buildFootHeightFunctions() {
+    typedef Eigen::Matrix<ADScalar, Eigen::Dynamic, 1> ConfigVector;
+    ConfigVector q_ad(model_.nq);
+    for (int i = 0; i < model_.nq; i++) q_ad[i] = x_sym_(i);
+    pinocchio::forwardKinematics(ad_model_, ad_data_, q_ad);
+    pinocchio::updateFramePlacements(ad_model_, ad_data_);
+
+    ilqr::NormParams norm = norm_params_.count("gait") > 0
+        ? norm_params_.at("gait")
+        : ilqr::NormParams{ilqr::NormType::Quadratic, 0.0, 1.0};
+
+    const std::string names[2] = {pf_foot_l_body_, pf_foot_r_body_};
+    for (int ee = 0; ee < 2; ++ee) {
+        casadi::SX h = casadi::SX::sym("h");
+        casadi::SX w = casadi::SX::sym("w_gait");
+        casadi::SX residual = casadi::SX(ad_data_.oMf[getFrameId(names[ee])].translation()(2)) - h;
+        casadi::SX cost = w * ilqr::applyNorm(residual, norm);
+        casadi::SX grad = casadi::SX::gradient(cost, x_sym_);
+
+        casadi::SX J_r = casadi::SX::jacobian(residual, x_sym_);
+        casadi::SX r_dummy = casadi::SX::sym("r_1d");
+        casadi::SX L_dd = casadi::SX::substitute(
+            casadi::SX::jacobian(casadi::SX::gradient(w * ilqr::applyNorm(r_dummy, norm), r_dummy), r_dummy),
+            r_dummy, residual);
+        casadi::SX hess_gn = casadi::SX::mtimes(casadi::SX::mtimes(J_r.T(), L_dd), J_r);
+
+        foot_height_grad_fn_[ee] = casadi::Function("foot_height_grad_" + std::to_string(ee), {x_sym_, h, w}, {grad});
+        foot_height_hess_fn_[ee] = casadi::Function("foot_height_hess_" + std::to_string(ee), {x_sym_, h, w}, {hess_gn});
+    }
+    std::cout << "Built swing-foot height (gait) functions" << std::endl;
+}
+
+Eigen::VectorXd symDerivatives::FootHeightGrad(const Eigen::VectorXd& x, int ee, double h, double w) {
+    if (!foot_height_functions_built_) {
+        buildFootHeightFunctions();
+        foot_height_functions_built_ = true;
+    }
+    if (w == 0.0) return Eigen::VectorXd::Zero(nx_);
+    Eigen::VectorXd x_pin = convertMuJoCoToPinocchio(x, model_.nq);
+    std::vector<double> x_vec(x_pin.data(), x_pin.data() + x_pin.size());
+    ::casadi::DM out = foot_height_grad_fn_[ee](::casadi::DMVector{
+        ::casadi::DM(x_vec), ::casadi::DM(h), ::casadi::DM(w)})[0];
+    std::vector<double> v = out.get_elements();
+    return convertPinocchioGradientToMuJoCo(Eigen::Map<Eigen::VectorXd>(v.data(), v.size()), model_.nq);
+}
+
+Eigen::MatrixXd symDerivatives::FootHeightHess(const Eigen::VectorXd& x, int ee, double h, double w) {
+    if (!foot_height_functions_built_) {
+        buildFootHeightFunctions();
+        foot_height_functions_built_ = true;
+    }
+    if (w == 0.0) return Eigen::MatrixXd::Zero(nx_, nx_);
+    Eigen::VectorXd x_pin = convertMuJoCoToPinocchio(x, model_.nq);
+    std::vector<double> x_vec(x_pin.data(), x_pin.data() + x_pin.size());
+    ::casadi::DM out = foot_height_hess_fn_[ee](::casadi::DMVector{
+        ::casadi::DM(x_vec), ::casadi::DM(h), ::casadi::DM(w)})[0];
+    std::vector<double> v = out.get_elements();
+    Eigen::MatrixXd hess = Eigen::Map<Eigen::MatrixXd>(v.data(), nx_, nx_);
+    hess = 0.5 * (hess + hess.transpose());
+    return convertPinocchioHessianToMuJoCo(hess, model_.nq);
+}
+
 // ============================================================
 // Walk cost  (DeepMind walk.cc:125-148)
 // ============================================================

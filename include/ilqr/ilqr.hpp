@@ -42,6 +42,9 @@ public:
     /// true: balance target = segment projection + the reference pose's CoM offset from its own
     /// stance-foot segment (see Config::balance_target). Default false (DeepMind segment target).
     void setBalanceTargetReference(bool on) { balance_target_reference_ = on; }
+    /// true: balance target = midpoint of BOTH feet at every node (MJPC legged-gait "Balance"),
+    /// instead of the stance-foot segment (see Config::balance_support). Default false.
+    void setBalanceAllFeet(bool on) { balance_all_feet_ = on; }
     /**
      * @brief Set the current absolute simulation step, for indexing the (unwindowed)
      * contact schedule from stance-gated cost terms (balance, etc).
@@ -195,6 +198,9 @@ private:
         Eigen::Vector3d plant_r = Eigen::Vector3d::Zero();
         // Balance target offset added to the segment projection (zero in "segment" mode)
         Eigen::Vector2d target_offset = Eigen::Vector2d::Zero();
+        // Gait cost (Phase 33): swing flag and target foot-body height per foot
+        bool swing_l = false, swing_r = false;
+        double gait_h_l = 0.0, gait_h_r = 0.0;
     };
     std::vector<SupportAnchor> support_anchor_;  // size N_+1, refreshed once per iteration
     Eigen::Vector2d balance_foot_offset_ = Eigen::Vector2d::Zero();  // foot-frame sole-center offset
@@ -204,6 +210,12 @@ private:
     // "reference" balance target: per absolute reference step, refCoM_xy - PCP(refCoM_xy) on the
     // reference's own stance-foot segment. Reference data is fixed, so it is cached lazily.
     bool balance_target_reference_ = false;
+    bool balance_all_feet_ = false;
+    // Gait (swing-foot height) cost, Phase 33
+    double gaitTargetHeight(int ee, int t_abs, bool& swing) const;
+    double refFootZ(int ee, int t_abs) const;
+    double gaitCostAt(const Eigen::VectorXd& x, int t) const;
+    void addGaitCostDerivatives(int t);
     std::vector<Eigen::Vector2d> ref_balance_offset_;
     std::vector<char> ref_balance_offset_valid_;
     Eigen::Vector2d referenceBalanceOffset(int t_abs);

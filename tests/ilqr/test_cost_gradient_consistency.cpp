@@ -58,6 +58,12 @@ public:
     }
     static void updatePlanted(iLQR& s, const Eigen::VectorXd& x0) { s.updatePlantedFeet(x0); }
     static Eigen::Vector3d plantedPos(const iLQR& s, int ee) { return s.planted_pos_[ee]; }
+    static double gaitTarget(const iLQR& s, int ee, int t_abs, bool& swing) {
+        return s.gaitTargetHeight(ee, t_abs, swing);
+    }
+    static bool balanceTarget(const iLQR& s, int t, const Eigen::Vector2d& cp, Eigen::Vector2d& pcp) {
+        return s.balanceTarget(t, cp, pcp);
+    }
     static const std::vector<Eigen::VectorXd>& lx(const iLQR& s) { return s.lx_; }
     static const std::vector<Eigen::VectorXd>& lu(const iLQR& s) { return s.lu_; }
 };
@@ -74,7 +80,7 @@ void expectTrue(bool cond, const std::string& msg) {
 struct Weights {
     double posture = 50, posture_term = 100, control = 0.01, height = 100, vel = 0,
            joint_vel = 0, upright = 0, balance = 0, pelvis_feet = 0, walk = 0, speed_goal = 0,
-           foot_anchor = 0;
+           foot_anchor = 0, gait = 0;
 };
 
 void applyWeights(RobotUtils& robot, Config& cfg, const Weights& w) {
@@ -92,6 +98,7 @@ void applyWeights(RobotUtils& robot, Config& cfg, const Weights& w) {
     robot.setWalkWeight(w.walk);
     robot.setSpeedGoal(w.speed_goal);
     robot.setFootAnchorWeight(w.foot_anchor);
+    robot.setGaitWeight(w.gait);
 }
 
 // Unit quaternion (MuJoCo [w,x,y,z] at x(3..6)) rotated by angle h about body axis `axis`.
@@ -377,6 +384,80 @@ int main() {
         expectTrue(std::abs((p2 - p0).x() - 0.05) < 1e-9,
                    "non-consecutive MPC step: foot re-planted at its measured position");
         solver.setGlobalTimeOffset(0);
+    }
+
+    // Scenario 10 (Phase 33): swing-foot height (gait) cost and all-feet balance support. A
+    // contact schedule with the LEFT foot in swing over absolute steps 2..10 (right always in
+    // stance); the horizon starts at step 4, so every node is mid-swing for the left foot.
+    {
+        robot.contact_schedule_.assign(20, std::vector<int>{1, 1});
+        for (int k = 2; k <= 10; ++k) robot.contact_schedule_[k][0] = 0;
+        robot.setGaitStepHeight(0.05);
+        solver.setGlobalTimeOffset(4);
+
+        // (a) target height: z_ref + h * sin(pi * s), s = (t_abs - start + 1)/(len + 1)
+        Weights wg;
+        wg.posture = 0; wg.posture_term = 0; wg.control = 0; wg.height = 0;
+        wg.gait = 500.0;
+        applyWeights(robot, cfg, wg);
+        bool swing = false;
+        const double h_mid = iLQRTestAccess::gaitTarget(solver, 0, 6, swing);  // s = 5/10
+        const double z_ref = robot.ee_pos_ref_full_[6][0](2);
+        bool swing_r = true;
+        iLQRTestAccess::gaitTarget(solver, 1, 6, swing_r);
+        bool swing_end = false;
+        const double h_end = iLQRTestAccess::gaitTarget(solver, 0, 10, swing_end);  // s = 9/10
+        expectTrue(swing && !swing_r && std::abs(h_mid - (z_ref + 0.05)) < 1e-12 &&
+                       std::abs(h_end - (z_ref + 0.05 * std::sin(M_PI * 0.9))) < 1e-12,
+                   "gait target: apex z_ref + h at mid-swing, sin profile, stance foot has none");
+
+        // (a2) a reference that ALREADY lifts the swing foot must not double the bump: the base
+        // height is the reference foot height at the last stance step before the swing
+        {
+            auto saved = robot.ee_pos_ref_full_;
+            for (int k = 2; k <= 10; ++k) robot.ee_pos_ref_full_[k][0](2) += 0.05;
+            bool sw2 = false;
+            const double h2 = iLQRTestAccess::gaitTarget(solver, 0, 6, sw2);
+            expectTrue(sw2 && std::abs(h2 - (robot.ee_pos_ref_full_[1][0](2) + 0.05)) < 1e-12,
+                       "gait target: base height from the last stance step (no double bump)");
+            robot.ee_pos_ref_full_ = saved;
+        }
+
+        // (a3) touchdown: a foot measured 2 cm above the ground when its stance phase begins is
+        // planted at the reference stance height, not pinned in the air
+        {
+            Eigen::VectorXd x_air = x_ref[0];
+            x_air(2) += 0.02;  // whole robot 2 cm up -> both feet 2 cm above the ground
+            solver.setGlobalTimeOffset(11);  // left foot lands at step 11
+            iLQRTestAccess::updatePlanted(solver, x_air);
+            const double pz = iLQRTestAccess::plantedPos(solver, 0)(2);
+            expectTrue(std::abs(pz - robot.ee_pos_ref_full_[11][0](2)) < 1e-12 &&
+                           std::abs(pz - robot.computeEEPos(x_air, 0)(2)) > 0.019,
+                       "touchdown: planted height = reference stance foot height (not mid-air)");
+            solver.setGlobalTimeOffset(4);
+        }
+
+        // (b) value/gradient consistency of the gait term (exact: same foot FK both sides)
+        checkScenario("swing-foot height (gait)", solver, N, nq, nx, nu, xs, us, x_ref, u_ref, h_ref, {});
+
+        // (c) all-feet balance support: target = midpoint of both feet even with the left
+        // foot in swing (stance-only support would target the right foot alone)
+        solver.setBalanceTargetReference(false);
+        solver.setBalanceAllFeet(true);
+        Weights wb = w4;
+        applyWeights(robot, cfg, wb);
+        iLQRTestAccess::setNominal(solver, xs, us, h_ref);
+        iLQRTestAccess::buildQuadratics(solver, x_ref, u_ref);
+        Eigen::Vector2d pcp;
+        iLQRTestAccess::balanceTarget(solver, 2, Eigen::Vector2d(0.3, 0.1), pcp);
+        Eigen::Vector2d mid = 0.5 * (robot.computeEEPos(xs[2], 0).head<2>() +   // swing: nominal at node
+                                     robot.computeEEPos(xs[0], 1).head<2>());   // stance: anchored at phase start
+        expectTrue((pcp - mid).norm() < 1e-12, "all-feet balance: target = midpoint of both feet during swing");
+        checkScenario("balance, all-feet support, left foot in swing (excluding base z)", solver, N, nq, nx,
+                      nu, xs, us, x_ref, u_ref, h_ref, {2}, 300.0 * 0.3 * 2e-3);
+        solver.setBalanceAllFeet(false);
+        solver.setGlobalTimeOffset(0);
+        robot.contact_schedule_.clear();
     }
 
     if (g_failures > 0) {

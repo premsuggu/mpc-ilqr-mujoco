@@ -86,6 +86,10 @@ int main(int argc, char** argv) {
     mpc.setBalanceFootOffset(Eigen::Vector2d(config.mpc.costs.balance_foot_offset_x,
                                              config.mpc.costs.balance_foot_offset_y));
     mpc.setBalanceTargetReference(config.mpc.costs.balance_target == "reference");
+    mpc.setBalanceAllFeet(config.mpc.costs.balance_support == "all_feet");
+    std::cout << "Balance support: " << config.mpc.costs.balance_support
+              << " | gait weight " << config.mpc.costs.W_gait << ", step height "
+              << config.mpc.costs.gait_step_height << " m" << std::endl;
     std::cout << "Balance target: " << config.mpc.costs.balance_target << std::endl;
     std::cout << "Balance time constant set to: " << config.mpc.costs.balance_time_constant << " s" << std::endl;
     
@@ -178,6 +182,8 @@ void setupSimulation(RobotUtils& robot, Config& config) {
     robot.setBalanceWeight(config.mpc.costs.w_balance);
     robot.setPelvisFeetWeight(config.mpc.costs.W_pelvis_feet);
     robot.setFootAnchorWeight(config.mpc.costs.W_foot_anchor);
+    robot.setGaitWeight(config.mpc.costs.W_gait);
+    robot.setGaitStepHeight(config.mpc.costs.gait_step_height);
     robot.setWalkWeight(config.mpc.costs.W_walk);
     robot.setSpeedGoal(config.mpc.costs.speed_goal);
     robot.setJointVelWeight(config.mpc.costs.W_joint_vel);
