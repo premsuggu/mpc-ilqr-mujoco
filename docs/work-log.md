@@ -654,3 +654,24 @@ Tests: Scenario 10 (a2) reference with a built-in lift -> no double bump; (a3) f
 **10 s stepping in place (11 s generated reference, 1000 steps):** `balance_support: stance` (`W_gait` 1e4) — **no fall: 14 swings, apex >= 4.6 cm, max tilt 2.65deg, slip 7.1 mm, lift 4.6 mm, height err 1.9 cm**; base wander bounded (max 14 cm, oscillating, not growing). `all_feet` (`W_gait` 3e4) drifts steadily to one side and falls at ~8 s. Stance support is the one to build walking on. Remaining gap: footholds are not tied to the reference xy (each landing lands slightly off), which is the base wander.
 
 Not committed, pending the user's decision: the two-sphere line-foot model (scratchpad `model_2sph/`; the full standing/T-pose/push suite also passes on it) and the stepping-reference generator + generated data (`make_step_ref.py`, `data/sipn*`).
+
+## Phase 34 — First forward walking (2026-11-25, agent session)
+
+User approved: line-foot model into `robots/`, generator + data into the repo, then foot placement and slow forward walking.
+
+**Line-foot model committed as separate files:** `robots/h1_description/mjcf/h1_linefeet.xml` + `scene_linefeet.xml` (generated from `h1.xml`; only the two ankle collision meshes replaced by two r = 2 cm spheres at x = -0.08 / 0.18 m on the foot centerline). Verified identical (geom positions/sizes, total mass) to the scratchpad model the Phase 33 results used. `h1.xml`/`scene.xml` untouched.
+
+**`tests/tools/make_gait_ref.py`** (replaces the scratchpad generator): stepping in place (`--speed 0`) or forward walking. Forward: CoM speed ramps (min-jerk) to `--speed` over 2 steps; each swing lands under the CoM at the middle of its coming stance phase; swing xy min-jerk from the old to the new foothold plus the sin height bump; lateral sway and settle as before. `--speed 0` reproduces the tested Phase 33 reference to 1e-9.
+
+**Foot placement `W_gait_xy`** (default 0): during swing, the foot xy tracks the reference foot xy at that step (symbolic `FootXYGrad/Hess`, same "gait" norm). Test: gait height + xy value/gradient exact. `evaluate_run.py --walk`: final base x within max(15 cm, 20 %) of the reference.
+
+**Results (10 s, line feet, 1000 steps, `balance_support: stance`, `W_gait` 1e4):**
+- **Walking 0.10 m/s, `W_gait_xy` 1e4: walks.** Tracks the reference closely for ~9.3 s (base x 0.684 vs 0.727 m at 9 s, lateral sway in phase, tilt <= 1.5deg, 14 swings >= 4.4 cm), then degrades in the last ~0.6 s (tilt 10deg max, ends upright at 6deg, x 0.571 m) — evaluate: progress/slip/tilt fail on that ending.
+- Walking 0.10 m/s without foot placement: falls at ~6.5 s (lags, then tips). 0.15 m/s with placement: falls at ~5.6 s.
+- Stepping in place with `W_gait_xy` 1e4: fell at 0.76 s — *before the first step*, although the same setup without placement passed 10 s in Phase 33. Reproducibility/weight checks running.
+- Reproducibility check: two "identical" in-place runs (scratchpad vs committed line-foot model file, w_xy 0) diverge from the first step (max 20 cm) — outcomes are sensitive to tiny numerical differences, so single runs are indicative, not conclusive. In place with `W_gait_xy` (3e3 and 1e4) falls both times, via a **hop** at ~1.0 s (both feet 3 cm up in double support) before the first step; the walking run, whose reference is identical for its first second, does not hop. Looks like the optimizer reaching a bad local solution; open.
+- **Walking 0.10 m/s with `W_gait_xy` 3e3: 10 s, no fall** — base x 0.790 vs reference 0.825 m (progress PASS), max tilt 4.2deg, 14 swings >= 2.7 cm, height err 2.5 cm; only fail: stance-foot slip 14.7 mm (> 10 mm). Re-run from the committed config/data: bit-identical (deterministic).
+
+**Committed (user-approved):** `data/h1/stepping/{q,v,contact}_{inplace,walk_v010}.csv` (from `make_gait_ref.py`, byte-identical to the tested references), `tests/investigation/walking/config_h1_linefeet_{stepping_inplace,walk_v010}.yaml`. Real-gravity suite re-run on this code: ALL PASS.
+
+**Status:** H1 walks forward at 0.1 m/s for 10 s in simulation (line feet). Not yet robust: sensitive to small changes (0.15 m/s falls at 5.6 s; placement tracking breaks in-place stepping via a hop); slip slightly over the bar. Next: robustness (the hop / local-minimum issue, slip), then longer walks and higher speed.

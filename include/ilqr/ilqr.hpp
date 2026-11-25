@@ -201,6 +201,7 @@ private:
         // Gait cost (Phase 33): swing flag and target foot-body height per foot
         bool swing_l = false, swing_r = false;
         double gait_h_l = 0.0, gait_h_r = 0.0;
+        Eigen::Vector2d gait_xy_l = Eigen::Vector2d::Zero(), gait_xy_r = Eigen::Vector2d::Zero();
     };
     std::vector<SupportAnchor> support_anchor_;  // size N_+1, refreshed once per iteration
     Eigen::Vector2d balance_foot_offset_ = Eigen::Vector2d::Zero();  // foot-frame sole-center offset

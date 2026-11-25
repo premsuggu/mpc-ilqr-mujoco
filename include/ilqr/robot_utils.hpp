@@ -96,6 +96,8 @@ public:
     double getGaitWeight() const { return w_gait_; }
     void setGaitStepHeight(double h) { gait_step_height_ = h; }
     double getGaitStepHeight() const { return gait_step_height_; }
+    void setGaitXYWeight(double w) { w_gait_xy_ = w; }
+    double getGaitXYWeight() const { return w_gait_xy_; }
     void setWalkWeight(double w)       { w_walk_ = w; }
     double getWalkWeight()       const { return w_walk_; }
     void setSpeedGoal(double sg)       { speed_goal_ = sg; }
@@ -186,6 +188,7 @@ private:
     bool u_ref_joint_position_ = false;  // u_ref = reference joint positions (Phase 31)
     double w_gait_ = 0.0;                // swing-foot height cost weight (Phase 33)
     double gait_step_height_ = 0.05;     // swing apex height above the reference foot height (m)
+    double w_gait_xy_ = 0.0;             // swing-foot xy tracking of the reference (Phase 34)
     double w_walk_;        // Walk cost weight
     double speed_goal_;    // Target forward speed (m/s)
     std::string left_foot_body_name_;     // MuJoCo body name for left foot

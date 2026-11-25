@@ -439,6 +439,10 @@ int main() {
 
         // (b) value/gradient consistency of the gait term (exact: same foot FK both sides)
         checkScenario("swing-foot height (gait)", solver, N, nq, nx, nu, xs, us, x_ref, u_ref, h_ref, {});
+        robot.setGaitXYWeight(800.0);  // + foot placement (reference foot xy along the swing)
+        checkScenario("swing-foot height + xy placement (gait)", solver, N, nq, nx, nu, xs, us, x_ref,
+                      u_ref, h_ref, {});
+        robot.setGaitXYWeight(0.0);
 
         // (c) all-feet balance support: target = midpoint of both feet even with the left
         // foot in swing (stance-only support would target the right foot alone)

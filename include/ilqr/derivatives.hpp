@@ -183,6 +183,9 @@ public:
      */
     Eigen::VectorXd FootHeightGrad(const Eigen::VectorXd& x, int ee, double h, double w);
     Eigen::MatrixXd FootHeightHess(const Eigen::VectorXd& x, int ee, double h, double w);
+    /// Swing-foot horizontal tracking w * rho(p_foot_xy(x) - target), rho = "gait" norm.
+    Eigen::VectorXd FootXYGrad(const Eigen::VectorXd& x, int ee, const Eigen::Vector2d& target, double w);
+    Eigen::MatrixXd FootXYHess(const Eigen::VectorXd& x, int ee, const Eigen::Vector2d& target, double w);
 
     /**
      * @brief Set body names for the Walk cost (4 forward-dir bodies + waist_lower for com_vel).
@@ -254,6 +257,8 @@ private:
     ::casadi::Function foot_height_grad_fn_[2];
     ::casadi::Function foot_height_hess_fn_[2];
     bool foot_height_functions_built_ = false;
+    ::casadi::Function foot_xy_grad_fn_[2];
+    ::casadi::Function foot_xy_hess_fn_[2];
 
     // Walk cost functions (forward velocity toward speed_goal)
     ::casadi::Function walk_grad_fn_;

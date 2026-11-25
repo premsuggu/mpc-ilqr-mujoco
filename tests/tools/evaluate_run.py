@@ -11,13 +11,15 @@ task", rather than the solver's own success flag (which stays true even for a fa
   drift        max horizontal base displacement from its start (m)   [static tasks only]
   foot slip    max horizontal motion of a foot while the contact schedule says it is in stance
   foot lift    max rise of a foot above its height at stance onset, while in stance
+  progress     [--walk] final base x within max(--max-progress-err, 20%) of the reference's
+               final base x (the robot actually travels with the reference)
   swing apex   [--gait] every completed swing phase lifts its foot by >= --min-apex-frac x
                cost_weights.gait_step_height above its lift-off height (stepping actually happens)
 
 Usage (run from the repo root, humanoid-mpc conda env active):
     python tests/tools/evaluate_run.py <config.yaml> [--log run_log.txt] [--static]
         [--max-tilt 5] [--max-height-err 0.03] [--max-drift 0.05]
-        [--max-slip 0.01] [--max-lift 0.01] [--gait [--min-apex-frac 0.5]]
+        [--max-slip 0.01] [--max-lift 0.01] [--gait [--min-apex-frac 0.5]] [--walk]
 
 Exit code 0 = all checks pass, 1 = at least one failed, 2 = could not evaluate.
 """
@@ -106,6 +108,8 @@ def main():
     ap.add_argument("--max-lift", type=float, default=0.01)
     ap.add_argument("--gait", action="store_true", help="stepping task: also check swing apexes")
     ap.add_argument("--min-apex-frac", type=float, default=0.5)
+    ap.add_argument("--walk", action="store_true", help="walking task: check forward progress")
+    ap.add_argument("--max-progress-err", type=float, default=0.15)
     args = ap.parse_args()
 
     cfg = yaml.safe_load(open(args.config))
@@ -154,6 +158,12 @@ def main():
         detail = (f"{len(sw)} swings, min apex {min(a[3] for a in sw):.4f} m (>= {need:.3f})"
                   if sw else "no completed swing phase")
         checks.append(("swing apex", bool(sw) and not low, detail))
+    if args.walk:
+        ref_x = ref[min(len(q), len(ref)) - 1, 0]
+        tol = max(args.max_progress_err, 0.2 * abs(ref_x - ref[0, 0]))
+        err = abs(q[-1, 0] - ref_x)
+        checks.append(("progress", err <= tol,
+                       f"base x {q[-1, 0]:+.3f} vs reference {ref_x:+.3f} m (|err| {err:.3f} <= {tol:.3f})"))
     if args.static:
         checks.append(("drift", drift.max() <= args.max_drift,
                        f"max {drift.max():.4f} m (<= {args.max_drift})"))

@@ -872,6 +872,20 @@ void symDerivatives::buildFootHeightFunctions() {
 
         foot_height_grad_fn_[ee] = casadi::Function("foot_height_grad_" + std::to_string(ee), {x_sym_, h, w}, {grad});
         foot_height_hess_fn_[ee] = casadi::Function("foot_height_hess_" + std::to_string(ee), {x_sym_, h, w}, {hess_gn});
+
+        // Horizontal (xy) tracking of the swing foot, same norm
+        const auto& p = ad_data_.oMf[getFrameId(names[ee])].translation();
+        casadi::SX target = casadi::SX::sym("target_xy", 2);
+        casadi::SX r_xy = casadi::SX::vertcat({casadi::SX(p(0)), casadi::SX(p(1))}) - target;
+        casadi::SX cost_xy = w * ilqr::applyNorm(r_xy, norm);
+        casadi::SX grad_xy = casadi::SX::gradient(cost_xy, x_sym_);
+        casadi::SX J_xy = casadi::SX::jacobian(r_xy, x_sym_);
+        casadi::SX r2 = casadi::SX::sym("r_2d", 2);
+        casadi::SX L_xy = casadi::SX::substitute(
+            casadi::SX::jacobian(casadi::SX::gradient(w * ilqr::applyNorm(r2, norm), r2), r2), r2, r_xy);
+        casadi::SX hess_xy = casadi::SX::mtimes(casadi::SX::mtimes(J_xy.T(), L_xy), J_xy);
+        foot_xy_grad_fn_[ee] = casadi::Function("foot_xy_grad_" + std::to_string(ee), {x_sym_, target, w}, {grad_xy});
+        foot_xy_hess_fn_[ee] = casadi::Function("foot_xy_hess_" + std::to_string(ee), {x_sym_, target, w}, {hess_xy});
     }
     std::cout << "Built swing-foot height (gait) functions" << std::endl;
 }
@@ -900,6 +914,38 @@ Eigen::MatrixXd symDerivatives::FootHeightHess(const Eigen::VectorXd& x, int ee,
     std::vector<double> x_vec(x_pin.data(), x_pin.data() + x_pin.size());
     ::casadi::DM out = foot_height_hess_fn_[ee](::casadi::DMVector{
         ::casadi::DM(x_vec), ::casadi::DM(h), ::casadi::DM(w)})[0];
+    std::vector<double> v = out.get_elements();
+    Eigen::MatrixXd hess = Eigen::Map<Eigen::MatrixXd>(v.data(), nx_, nx_);
+    hess = 0.5 * (hess + hess.transpose());
+    return convertPinocchioHessianToMuJoCo(hess, model_.nq);
+}
+
+Eigen::VectorXd symDerivatives::FootXYGrad(const Eigen::VectorXd& x, int ee, const Eigen::Vector2d& target,
+                                           double w) {
+    if (!foot_height_functions_built_) {
+        buildFootHeightFunctions();
+        foot_height_functions_built_ = true;
+    }
+    if (w == 0.0) return Eigen::VectorXd::Zero(nx_);
+    Eigen::VectorXd x_pin = convertMuJoCoToPinocchio(x, model_.nq);
+    std::vector<double> x_vec(x_pin.data(), x_pin.data() + x_pin.size());
+    ::casadi::DM out = foot_xy_grad_fn_[ee](::casadi::DMVector{
+        ::casadi::DM(x_vec), ::casadi::DM({target(0), target(1)}), ::casadi::DM(w)})[0];
+    std::vector<double> v = out.get_elements();
+    return convertPinocchioGradientToMuJoCo(Eigen::Map<Eigen::VectorXd>(v.data(), v.size()), model_.nq);
+}
+
+Eigen::MatrixXd symDerivatives::FootXYHess(const Eigen::VectorXd& x, int ee, const Eigen::Vector2d& target,
+                                           double w) {
+    if (!foot_height_functions_built_) {
+        buildFootHeightFunctions();
+        foot_height_functions_built_ = true;
+    }
+    if (w == 0.0) return Eigen::MatrixXd::Zero(nx_, nx_);
+    Eigen::VectorXd x_pin = convertMuJoCoToPinocchio(x, model_.nq);
+    std::vector<double> x_vec(x_pin.data(), x_pin.data() + x_pin.size());
+    ::casadi::DM out = foot_xy_hess_fn_[ee](::casadi::DMVector{
+        ::casadi::DM(x_vec), ::casadi::DM({target(0), target(1)}), ::casadi::DM(w)})[0];
     std::vector<double> v = out.get_elements();
     Eigen::MatrixXd hess = Eigen::Map<Eigen::MatrixXd>(v.data(), nx_, nx_);
     hess = 0.5 * (hess + hess.transpose());

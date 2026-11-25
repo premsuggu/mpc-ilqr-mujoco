@@ -29,6 +29,8 @@ struct CostWeights {
     // the foot body height tracks z_ref + gait_step_height * sin(pi * s), s in (0,1). 0 = off.
     double W_gait = 0.0;
     double gait_step_height = 0.05;
+    // Swing-foot horizontal tracking of the reference foot xy (foot placement); 0 = off.
+    double W_gait_xy = 0.0;
     // Balance support (YAML `balance_support`): "stance" (default: target on the stance feet
     // only) or "all_feet" (MJPC legged gaits: target = midpoint of both feet at every node).
     std::string balance_support = "stance";

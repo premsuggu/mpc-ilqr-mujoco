@@ -584,6 +584,12 @@ void iLQR::updateSupportAnchors() {
                 const double h = gaitTargetHeight(ee, t0_global_ + t, swing);
                 (ee == 0 ? a.swing_l : a.swing_r) = swing;
                 (ee == 0 ? a.gait_h_l : a.gait_h_r) = h;
+                // Foot placement: the reference foot's xy at this step (its swing path)
+                const int n_ref = (int)robot_.ee_pos_ref_full_.size();
+                if (n_ref > 0) {
+                    (ee == 0 ? a.gait_xy_l : a.gait_xy_r) =
+                        robot_.ee_pos_ref_full_[std::clamp(t0_global_ + t, 0, n_ref - 1)][ee].head<2>();
+                }
             }
             if (stance) {
                 (ee == 0 ? a.foot_l : a.foot_r) = footSupportPoint(xbar_[phase_start], ee);
@@ -677,14 +683,20 @@ double iLQR::gaitTargetHeight(int ee, int t_abs, bool& swing) const {
 double iLQR::gaitCostAt(const Eigen::VectorXd& x, int t) const {
     const double w = robot_.getGaitWeight();
     if (w <= 0.0) return 0.0;
+    const double w_xy = robot_.getGaitXYWeight();
     const SupportAnchor& a = support_anchor_[t];
     ilqr::NormParams norm = getNormParams(norm_params_, "gait");
     double c = 0.0;
     for (int ee = 0; ee < 2; ++ee) {
         if (!(ee == 0 ? a.swing_l : a.swing_r)) continue;
+        const Eigen::Vector3d p = robot_.computeEEPos(x, ee);
         Eigen::VectorXd r(1);
-        r(0) = robot_.computeEEPos(x, ee)(2) - (ee == 0 ? a.gait_h_l : a.gait_h_r);
+        r(0) = p(2) - (ee == 0 ? a.gait_h_l : a.gait_h_r);
         c += w * ilqr::applyNorm(r, norm);
+        if (w_xy > 0.0) {
+            Eigen::VectorXd rxy = p.head<2>() - (ee == 0 ? a.gait_xy_l : a.gait_xy_r);
+            c += w_xy * ilqr::applyNorm(rxy, norm);
+        }
     }
     return c;
 }
@@ -698,6 +710,12 @@ void iLQR::addGaitCostDerivatives(int t) {
         const double h = (ee == 0) ? a.gait_h_l : a.gait_h_r;
         lx_[t]  += derivatives_.FootHeightGrad(xbar_[t], ee, h, w);
         lxx_[t] += derivatives_.FootHeightHess(xbar_[t], ee, h, w);
+        const double w_xy = robot_.getGaitXYWeight();
+        if (w_xy > 0.0) {
+            const Eigen::Vector2d& g = (ee == 0) ? a.gait_xy_l : a.gait_xy_r;
+            lx_[t]  += derivatives_.FootXYGrad(xbar_[t], ee, g, w_xy);
+            lxx_[t] += derivatives_.FootXYHess(xbar_[t], ee, g, w_xy);
+        }
     }
 }
 
