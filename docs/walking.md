@@ -4,9 +4,10 @@ How the walking pipeline fits together, how to run and judge it, and what is sti
 For the history of *why* each piece exists, see `docs/work-log.md` Phases 30-35. For the iLQR
 math, see `docs/Report - Telekinesis.md`.
 
-Status (2026-11-26): H1 walks at 0.10 and 0.15 m/s for 20 s in simulation (real gravity,
-dt 0.01), max tilt about 2 deg, feet landing within 1-2 cm of their planned footholds, and it
-survives +/-0.05 m/s kicks to the initial velocity. Open: hard landings (touchdown speed),
+Status (2026-11-27): H1 walks at 0.10-0.6 m/s in simulation (real gravity, dt 0.01; 0.5 m/s
+for 20 s = 9.1 m), max tilt <= 4.2 deg, feet landing within a few cm of their planned
+footholds, and it survives +/-0.05 m/s kicks to the initial velocity. 0.7 m/s walks but just
+exceeds the tilt/height bars. Open: hard landings (touchdown speed),
 speed above 0.15 m/s, model mismatch and noise, and run time (about 0.22 s of computation per
 10 ms step with 9 threads, i.e. ~20x slower than real time).
 
@@ -74,7 +75,10 @@ return refFootZ(ee, start - 1) + robot_.getGaitStepHeight() * std::sin(M_PI * s)
 ```
 
 Validated weights (`config_h1_linefeet_walk_v010.yaml`): `W_gait` 1e4, `W_gait_xy` 3e4,
-`W_foot_anchor` 1e4, `w_balance` 3000, `W_upright` 400, `R_control` 1e-4, horizon 50 (0.5 s).
+`W_foot_anchor` 1e4, `w_balance` 3000, `W_upright` 400, `R_control` 1e-4, **horizon 70 (0.7 s)**
+for every speed 0.10-0.6 m/s: the horizon must contain the next touchdown (0.6 s steps);
+horizon 50 falls at >= 0.4 m/s. Other speeds: generate a reference with `--speed` and point a
+copy of the config at it.
 Stepping in place uses `W_gait_xy` 1e4 (3e4 is too stiff there).
 
 ### 1.4 Solver setting that walking depends on
@@ -131,8 +135,8 @@ when the heel lifts before the scheduled lift-off, which is toe-off, not sliding
 
 - **Hard landings**: median touchdown speed is about 0.1 m/s, but a few steps per run land at
   1-4 m/s (a late sideways foot correction). Candidate: a swing-foot velocity cost near touchdown.
-- **Speed**: 0.15 m/s with 0.6 s steps (about 9 cm). Faster walking needs longer and quicker
-  steps and probably a longer horizon.
+- **Speed**: validated up to 0.6 m/s (36 cm steps every 0.6 s); 0.7 m/s walks but tilts 5.5 deg.
+  Faster still probably needs a quicker cadence, arm swing and soft landings.
 - **Perfect model**: the simulated robot is exactly the planner's model; no noise, delay, or
   parameter mismatch yet.
 - **Run time**: ~0.22 s per 10 ms step with 9 threads (7x faster than before Phase B). Real time
