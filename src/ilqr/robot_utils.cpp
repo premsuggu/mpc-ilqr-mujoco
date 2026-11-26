@@ -1,4 +1,6 @@
 #include "ilqr/robot_utils.hpp"
+#include "ilqr/thread_pool.hpp"
+#include <mutex>
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -53,6 +55,10 @@ void RobotUtils::configureInstabilityDebug(bool enabled, double qacc_threshold, 
 
 void RobotUtils::logQaccInstabilityIfAny(const mjData* source_data, const char* context) {
     if (!instability_debug_enabled_ || !model_ || !source_data) return;
+    // May be called from several solver worker threads at once (Phase 35, Phase B): serialize the
+    // shared counter and the console output. Only reached when the diagnostic is enabled.
+    static std::mutex log_mutex;
+    std::lock_guard<std::mutex> lock(log_mutex);
     if (instability_debug_count_ >= instability_debug_limit_) return;
 
     bool has_nonfinite = false;
@@ -113,7 +119,32 @@ void RobotUtils::logQaccInstabilityIfAny(const mjData* source_data, const char* 
     }
 }
 
+void RobotUtils::freeWorkers() {
+    for (auto* d : worker_scratch_) mj_deleteData(d);
+    for (auto* d : worker_fd_seed_) mj_deleteData(d);
+    for (auto* d : worker_fd_work_) mj_deleteData(d);
+    worker_scratch_.clear();
+    worker_fd_seed_.clear();
+    worker_fd_work_.clear();
+}
+
+void RobotUtils::setNumWorkers(int n) {
+    freeWorkers();
+    if (!model_ || n <= 1) return;
+    for (int w = 0; w < n; ++w) {
+        worker_scratch_.push_back(mj_makeData(model_));
+        worker_fd_seed_.push_back(mj_makeData(model_));
+        worker_fd_work_.push_back(mj_makeData(model_));
+    }
+}
+
+mjData* RobotUtils::scratch() const {
+    const int w = ilqr::ThreadPool::currentWorker();
+    return (w >= 0 && w < (int)worker_scratch_.size()) ? worker_scratch_[w] : data_temp_;
+}
+
 RobotUtils::~RobotUtils() {
+    freeWorkers();
     if (data_temp_) mj_deleteData(data_temp_);
     if (data_fd_) mj_deleteData(data_fd_);
     if (data_fd_work_) mj_deleteData(data_fd_work_);
@@ -240,7 +271,7 @@ void RobotUtils::step() {
 // chaotic rollouts, since MuJoCo's contact solver depends on warm-start continuity).
 void RobotUtils::beginRollout() {
     if (!model_ || !data_ || !data_temp_) return;
-    mj_copyData(data_temp_, model_, data_);
+    mj_copyData(scratch(), model_, data_);
 }
 
 // Predict the next state given x and u, continuing from whatever data_temp_ was left at by
@@ -248,13 +279,14 @@ void RobotUtils::beginRollout() {
 void RobotUtils::rolloutOneStep(const Eigen::VectorXd& x, const Eigen::VectorXd& u,
                                Eigen::VectorXd& x_next) {
     if (!model_ || !data_temp_) return;
-    unpackStateToData(x, data_temp_);
-    unpackControlToData(u, data_temp_);
-    mj_forward(model_, data_temp_);
-    logQaccInstabilityIfAny(data_temp_, "rollout_mj_forward");
-    mj_step(model_, data_temp_);
-    logQaccInstabilityIfAny(data_temp_, "rollout_mj_step");
-    packStateFromData(x_next, data_temp_);
+    mjData* d = scratch();
+    unpackStateToData(x, d);
+    unpackControlToData(u, d);
+    mj_forward(model_, d);
+    logQaccInstabilityIfAny(d, "rollout_mj_forward");
+    mj_step(model_, d);
+    logQaccInstabilityIfAny(d, "rollout_mj_step");
+    packStateFromData(x_next, d);
     // No need to restore original state
 }
 
@@ -272,16 +304,22 @@ void RobotUtils::linearizeDynamicsFD(const Eigen::VectorXd& x, const Eigen::Vect
     A.resize(nx_, nx_);
     B.resize(nx_, nu_);
 
-    // data_ is used as scratch below; save/restore the caller-visible state around it.
-    mj_copyData(data_temp_, model_, data_);
+    // Seed and work buffers: the calling worker's copies inside a ThreadPool::parallelFor,
+    // otherwise the shared data_fd_ / data_fd_work_. The live data_ is only read (copied), so
+    // several workers can linearize different horizon nodes at once (Phase 35, Phase B).
+    const int worker = ilqr::ThreadPool::currentWorker();
+    const bool own = worker >= 0 && worker < (int)worker_fd_seed_.size();
+    mjData* seed = own ? worker_fd_seed_[worker] : data_fd_;
+    mjData* work = own ? worker_fd_work_[worker] : data_fd_work_;
 
-    // Seed at (x,u) once: gives a good qacc_warmstart for the perturbed evaluations below,
-    // and keeps the existing instability-diagnostic call site.
-    unpackStateToData(x, data_);
-    unpackControlToData(u, data_);
-    mj_forward(model_, data_);
-    logQaccInstabilityIfAny(data_, "linearize_mj_forward");
-    mj_copyData(data_fd_, model_, data_);
+    // Seed at (x,u) once, starting from a full copy of the live state (so fields x/u do not set,
+    // e.g. qacc_warmstart and time, come from data_ exactly as before): gives a good
+    // qacc_warmstart for the perturbed evaluations below.
+    mj_copyData(seed, model_, data_);
+    unpackStateToData(x, seed);
+    unpackControlToData(u, seed);
+    mj_forward(model_, seed);
+    logQaccInstabilityIfAny(seed, "linearize_mj_forward");
 
     // Manual finite-difference Jacobian, taken directly in this codebase's own raw (nq+nv)
     // state embedding (qpos stacked on qvel, quaternion components differenced componentwise) --
@@ -295,19 +333,27 @@ void RobotUtils::linearizeDynamicsFD(const Eigen::VectorXd& x, const Eigen::Vect
     // already treats the state everywhere else (cost gradients, x_err, the K*dx feedback term).
     //
     // Every perturbed evaluation below resets data_fd_work_ from the SAME frozen, warm-started
-    // seed (data_fd_) rather than carrying qacc_warmstart forward between perturbations -- this
+    // seed rather than carrying qacc_warmstart forward between perturbations -- this
     // mirrors what MuJoCo's own mjd_transitionFD does internally, and avoids solver-path-dependent
     // noise from the contact/friction-cone solver landing on slightly different local solutions
     // for each successive perturbation.
     const bool centered = (fd_mode_ != 0);
+    // Reset each perturbation from the seed's full integration state (qpos, qvel, act, ctrl,
+    // qacc_warmstart, applied forces, mocap, time, ...) -- everything mj_forward/mj_step read --
+    // instead of mj_copyData of the whole mjData (Phase 35, Phase B): same results, ~20x cheaper
+    // (1.4 us vs 32 us for H1), which matters because the copies are memory-bandwidth bound when
+    // several workers linearize at once.
+    const int spec = mjSTATE_INTEGRATION;
+    std::vector<mjtNum> seed_state(mj_stateSize(model_, spec));
+    mj_getState(model_, seed, seed_state.data(), spec);
     auto evalTransition = [&](const Eigen::VectorXd& xp, const Eigen::VectorXd& up,
                               Eigen::VectorXd& xn) {
-        mj_copyData(data_fd_work_, model_, data_fd_);
-        unpackStateToData(xp, data_fd_work_);
-        unpackControlToData(up, data_fd_work_);
-        mj_forward(model_, data_fd_work_);
-        mj_step(model_, data_fd_work_);
-        packStateFromData(xn, data_fd_work_);
+        mj_setState(model_, work, seed_state.data(), spec);
+        unpackStateToData(xp, work);
+        unpackControlToData(up, work);
+        mj_forward(model_, work);
+        mj_step(model_, work);
+        packStateFromData(xn, work);
     };
 
     Eigen::VectorXd x_next0(nx_);
@@ -341,9 +387,6 @@ void RobotUtils::linearizeDynamicsFD(const Eigen::VectorXd& x, const Eigen::Vect
         }
         u_pert(j) = u(j);  // restore before perturbing the next component
     }
-
-    // Restore caller-visible state
-    mj_copyData(data_, model_, data_temp_);
 }
 
 double RobotUtils::stageCost(int t, const Eigen::VectorXd& x, const Eigen::VectorXd& u) const {
@@ -979,8 +1022,10 @@ Eigen::Vector3d RobotUtils::computeCoM(const Eigen::VectorXd& x) const {
     
     // Set state in temporary data and compute forward kinematics
     // We need to cast away const to use helper functions
-    const_cast<RobotUtils*>(this)->unpackStateToData(x, data_temp_);
-    mj_forward(model_, data_temp_);
+    const_cast<RobotUtils*>(this)->unpackStateToData(x, scratch());
+    // Kinematics only (xipos): the full mj_forward (dynamics, contacts) was ~10x more work for
+    // the same positions -- it is called many times per cost evaluation (Phase 35, Phase B).
+    mj_kinematics(model_, scratch());
     
     // Compute CoM using mass-weighted average
     double total_mass = 0.0;
@@ -991,7 +1036,7 @@ Eigen::Vector3d RobotUtils::computeCoM(const Eigen::VectorXd& x) const {
         if (body_mass > 0) {
             total_mass += body_mass;
             for (int j = 0; j < 3; ++j) {
-                com(j) += body_mass * data_temp_->xipos[i * 3 + j];
+                com(j) += body_mass * scratch()->xipos[i * 3 + j];
             }
         }
     }
@@ -1005,15 +1050,15 @@ Eigen::Vector3d RobotUtils::computeEEPos(const Eigen::VectorXd& x, int ee_idx) c
     }
     
     // Set state and compute FK
-    const_cast<RobotUtils*>(this)->unpackStateToData(x, data_temp_);
-    mj_forward(model_, data_temp_);
+    const_cast<RobotUtils*>(this)->unpackStateToData(x, scratch());
+    mj_kinematics(model_, scratch());  // positions only (see computeCoM)
     
     // Get body position
     int body_id = ee_site_ids_[ee_idx];
     return Eigen::Vector3d(
-        data_temp_->xpos[3*body_id + 0],
-        data_temp_->xpos[3*body_id + 1],
-        data_temp_->xpos[3*body_id + 2]
+        scratch()->xpos[3*body_id + 0],
+        scratch()->xpos[3*body_id + 1],
+        scratch()->xpos[3*body_id + 2]
     );
 }
 
@@ -1023,15 +1068,15 @@ Eigen::Vector3d RobotUtils::computeEEVel(const Eigen::VectorXd& x, int ee_idx) c
     }
     
     // Set state and compute velocities
-    const_cast<RobotUtils*>(this)->unpackStateToData(x, data_temp_);
-    mj_kinematics(model_, data_temp_);
+    const_cast<RobotUtils*>(this)->unpackStateToData(x, scratch());
+    mj_kinematics(model_, scratch());
     
     // Get body linear velocity (cvel stores 6D: angular + linear)
     int body_id = ee_site_ids_[ee_idx];
     return Eigen::Vector3d(
-        data_temp_->cvel[6*body_id + 3],  // Linear x
-        data_temp_->cvel[6*body_id + 4],  // Linear y
-        data_temp_->cvel[6*body_id + 5]   // Linear z
+        scratch()->cvel[6*body_id + 3],  // Linear x
+        scratch()->cvel[6*body_id + 4],  // Linear y
+        scratch()->cvel[6*body_id + 5]   // Linear z
     );
 }
 
@@ -1178,8 +1223,11 @@ Eigen::Vector3d RobotUtils::computeCoMVelocity(const Eigen::VectorXd& x) const {
     if (!model_ || !data_temp_) return Eigen::Vector3d::Zero();
     
     // Set state and compute kinematics
-    const_cast<RobotUtils*>(this)->unpackStateToData(x, data_temp_);
-    mj_forward(model_, data_temp_);
+    const_cast<RobotUtils*>(this)->unpackStateToData(x, scratch());
+    // cvel needs only the position/velocity stages, not the full mj_forward (see computeCoM)
+    mj_kinematics(model_, scratch());
+    mj_comPos(model_, scratch());
+    mj_comVel(model_, scratch());
     
     // Compute CoM velocity using mass-weighted average
     double total_mass = 0.0;
@@ -1191,7 +1239,7 @@ Eigen::Vector3d RobotUtils::computeCoMVelocity(const Eigen::VectorXd& x) const {
             total_mass += body_mass;
             // cvel is body-centric velocity [angular(3), linear(3)]
             for (int j = 0; j < 3; ++j) {
-                com_vel(j) += body_mass * data_temp_->cvel[i * 6 + 3 + j];
+                com_vel(j) += body_mass * scratch()->cvel[i * 6 + 3 + j];
             }
         }
     }
@@ -1257,9 +1305,9 @@ double RobotUtils::computeBodyZPos(const Eigen::VectorXd& x, const std::string& 
         std::cerr << "WARNING: Body '" << body_name << "' not found in model" << std::endl;
         return 0.0;
     }
-    const_cast<RobotUtils*>(this)->unpackStateToData(x, data_temp_);
-    mj_kinematics(model_, data_temp_);
-    return data_temp_->xpos[3 * body_id + 2];
+    const_cast<RobotUtils*>(this)->unpackStateToData(x, scratch());
+    mj_kinematics(model_, scratch());
+    return scratch()->xpos[3 * body_id + 2];
 }
 
 // World-frame x-axis (column 0) of a named body's rotation matrix.
@@ -1270,9 +1318,9 @@ Eigen::Vector3d RobotUtils::computeBodyXAxis(const Eigen::VectorXd& x, const std
         std::cerr << "WARNING: Body '" << body_name << "' not found in model" << std::endl;
         return Eigen::Vector3d(1, 0, 0);  // fallback: world x-axis
     }
-    const_cast<RobotUtils*>(this)->unpackStateToData(x, data_temp_);
-    mj_kinematics(model_, data_temp_);
-    const mjtNum* R = data_temp_->xmat + 9 * body_id;  // row-major 3x3
+    const_cast<RobotUtils*>(this)->unpackStateToData(x, scratch());
+    mj_kinematics(model_, scratch());
+    const mjtNum* R = scratch()->xmat + 9 * body_id;  // row-major 3x3
     return Eigen::Vector3d(R[0], R[3], R[6]);  // column 0 = body x-axis in world frame
 }
 
@@ -1286,9 +1334,9 @@ Eigen::Vector2d RobotUtils::computeSubtreeLinVel2d(const Eigen::VectorXd& x, con
         // Fallback: use base linear velocity (torso approx)
         return x.segment(model_->nq, 2);
     }
-    const_cast<RobotUtils*>(this)->unpackStateToData(x, data_temp_);
-    mj_kinematics(model_, data_temp_);
+    const_cast<RobotUtils*>(this)->unpackStateToData(x, scratch());
+    mj_kinematics(model_, scratch());
     // subtree_linvel: world-frame CoM velocity of subtree rooted at body_id
-    const mjtNum* v = data_temp_->subtree_linvel + 3 * body_id;
+    const mjtNum* v = scratch()->subtree_linvel + 3 * body_id;
     return Eigen::Vector2d(v[0], v[1]);
 }

@@ -4,7 +4,8 @@
 #     bash tests/regression/realg/run_suite.sh [build_dir [config.yaml ...]]
 #
 # Order follows the AGENTS.md protocol (standing, then T-pose, then harder tasks); runs are
-# independent, so they execute in parallel (~15-25 min total on 5+ cores at ~1.3-2.7 s/step).
+# independent, so they execute in parallel (~10 min since the Phase 35 B multithreaded solver;
+# each run uses all cores by default, so 5 concurrent runs share them).
 # Pass/fail per run comes from tests/tools/evaluate_run.py (the solver's own success flag stays
 # true for a fallen robot, so it is not used). Exit code 0 only if every run passes.
 set -u

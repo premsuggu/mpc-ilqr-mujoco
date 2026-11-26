@@ -117,6 +117,13 @@ int main(int argc, char** argv) {
     // hard-coded 1e-6). With reset_regularization (default) every solve starts at reg_min.
     mpc.setRegularization(config.mpc.ilqr_settings.initial_regularization);
     mpc.setResetRegularization(config.mpc.ilqr_settings.reset_regularization);
+    {
+        // Multithreaded solve (Phase 35, Phase B): bit-identical results for any thread count.
+        int n = config.mpc.ilqr_settings.num_threads;
+        if (n <= 0) n = ilqr::ThreadPool::hardwareThreads();
+        mpc.setNumThreads(n);
+        std::cout << "iLQR worker threads: " << mpc.numThreads() << std::endl;
+    }
     std::cout << "iLQR iterations per solve: " << config.mpc.ilqr_settings.max_iterations
               << ", tolerance: " << config.mpc.ilqr_settings.tolerance << std::endl;
 

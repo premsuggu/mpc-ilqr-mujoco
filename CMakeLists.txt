@@ -143,6 +143,19 @@ if(BUILD_TESTS)
         target_link_libraries(test_linearize_fd GL pthread dl)
     endif()
 
+    # Unit test: thread pool + RobotUtils per-worker buffers give bit-identical results
+    # (tests/ilqr/test_parallel_solver.cpp, docs/work-log.md Phase 35 Phase B). MuJoCo only.
+    add_executable(test_parallel_solver
+        src/ilqr/robot_utils.cpp
+        tests/ilqr/test_parallel_solver.cpp
+    )
+    target_link_libraries(test_parallel_solver mujoco)
+    if(UNIX AND NOT APPLE)
+        target_compile_options(test_parallel_solver PRIVATE -fvisibility=default)
+        target_link_options(test_parallel_solver PRIVATE -Wl,--no-as-needed)
+        target_link_libraries(test_parallel_solver GL pthread dl)
+    endif()
+
     # Unit test: actuator-aware gravity compensation + control reference (RobotUtils only;
     # see tests/ilqr/test_actuator_control_reference.cpp and docs/work-log.md Phase 31).
     add_executable(test_actuator_control_reference

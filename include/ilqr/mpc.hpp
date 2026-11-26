@@ -61,6 +61,8 @@ public:
     void setMaxIterations(int max_iter) { ilqr_.setMaxIterations(max_iter); }
     void setTolerance(double tol) { ilqr_.setTolerance(tol); }
     void setResetRegularization(bool reset) { ilqr_.setResetRegularization(reset); }
+    void setNumThreads(int n) { ilqr_.setNumThreads(n); }
+    int numThreads() const { return ilqr_.numThreads(); }
     void setRegularization(double lambda) { ilqr_.setRegularization(lambda); }
     double getRegularization() const { return ilqr_.regularization(); }
     

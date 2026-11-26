@@ -7,8 +7,64 @@
 #include <pinocchio/algorithm/center-of-mass.hpp>
 #include <pinocchio/autodiff/casadi.hpp>
 #include <iostream>
+#include <initializer_list>
+#include <stdexcept>
 
 namespace derivatives {
+
+namespace {
+// Evaluate a compiled CasADi Function on plain doubles and return output 0 as a dense Eigen matrix
+// (column-major scatter of its nonzeros; structural zeros -> 0). Same numeric kernel as calling it
+// with DM arguments, but builds no DM/Sparsity objects: those go through CasADi-internal global
+// mutexes and serialized the multithreaded cost-derivative pass (docs/work-log.md Phase 35,
+// Phase B), and the old per-element double(dm(i, j)) reads built one DM per element. Work memory
+// is per thread; checkout()/release() give each concurrent call its own CasADi memory slot.
+struct CasadiIn {
+    const double* p;
+    casadi_int n;
+};
+
+Eigen::MatrixXd evalDense(const ::casadi::Function& f, std::initializer_list<CasadiIn> in) {
+    thread_local std::vector<const double*> arg;
+    thread_local std::vector<double*> res;
+    thread_local std::vector<casadi_int> iw;
+    thread_local std::vector<double> w, out_nz;
+    arg.assign(f.sz_arg(), nullptr);
+    res.assign(f.sz_res(), nullptr);
+    iw.resize(f.sz_iw());
+    w.resize(f.sz_w());
+    if ((casadi_int)in.size() != f.n_in()) {
+        throw std::runtime_error("evalDense: " + f.name() + " expects " + std::to_string(f.n_in()) + " inputs");
+    }
+    casadi_int i = 0;
+    for (const CasadiIn& a : in) {
+        if (f.nnz_in(i) != a.n) {
+            throw std::runtime_error("evalDense: " + f.name() + " input " + std::to_string(i) +
+                                     " needs " + std::to_string(f.nnz_in(i)) + " values");
+        }
+        arg[i++] = a.p;
+    }
+    const ::casadi::Sparsity& sp = f.sparsity_out(0);
+    out_nz.assign(sp.nnz(), 0.0);
+    res[0] = out_nz.data();
+    const int mem = f.checkout();
+    f(arg.data(), res.data(), iw.data(), w.data(), mem);
+    f.release(mem);
+    Eigen::MatrixXd out = Eigen::MatrixXd::Zero(sp.size1(), sp.size2());
+    const casadi_int* colind = sp.colind();
+    const casadi_int* row = sp.row();
+    for (casadi_int c = 0; c < sp.size2(); ++c) {
+        for (casadi_int k = colind[c]; k < colind[c + 1]; ++k) out(row[k], c) = out_nz[k];
+    }
+    return out;
+}
+
+// Output 0 flattened column-major (the order DM::get_elements() used), for gradients.
+Eigen::VectorXd evalDenseVec(const ::casadi::Function& f, std::initializer_list<CasadiIn> in) {
+    const Eigen::MatrixXd m = evalDense(f, in);
+    return Eigen::Map<const Eigen::VectorXd>(m.data(), m.size());
+}
+}  // namespace
 
 // Convert MuJoCo state to Pinocchio-compatible state (fix quaternion ordering)
 Eigen::VectorXd convertMuJoCoToPinocchio(const Eigen::VectorXd& mujoco_state, int nq) {
@@ -240,24 +296,8 @@ Eigen::VectorXd symDerivatives::HeightGrad(const Eigen::VectorXd& x,
     }
     
     // Convert MuJoCo state to Pinocchio state (fix quaternion ordering)
-    Eigen::VectorXd x_pinocchio = convertMuJoCoToPinocchio(x, model_.nq);
-    
-    // Convert inputs to CasADi format
-    std::vector<double> x_vec(x_pinocchio.data(), x_pinocchio.data() + x_pinocchio.size());
-    ::casadi::DM x_dm = ::casadi::DM(x_vec);
-    ::casadi::DM target_dm = ::casadi::DM(goal_z);
-    ::casadi::DM weight_dm = ::casadi::DM(weight);
-    
-    // Evaluate cached function (fast!)
-    ::casadi::DM grad_dm = height_grad_fn_(::casadi::DMVector{x_dm, target_dm, weight_dm})[0];
-    
-    // Convert back to Eigen (full state size)
-    int nx = model_.nq + model_.nv;
-    Eigen::VectorXd gradient(nx);
-    for (int i = 0; i < nx; i++) {
-        gradient(i) = double(grad_dm(i));
-    }
-
+    const Eigen::VectorXd xp = convertMuJoCoToPinocchio(x, model_.nq);
+    const Eigen::VectorXd gradient = evalDenseVec(height_grad_fn_, {{xp.data(), (casadi_int)xp.size()}, {&goal_z, 1}, {&weight, 1}});
     return convertPinocchioGradientToMuJoCo(gradient, model_.nq);
 }
 
@@ -271,27 +311,9 @@ Eigen::MatrixXd symDerivatives::HeightHess(const Eigen::VectorXd& x,
     }
     
     // Convert MuJoCo state to Pinocchio state (fix quaternion ordering)
-    Eigen::VectorXd x_pinocchio = convertMuJoCoToPinocchio(x, model_.nq);
-    
-    // Convert inputs to CasADi format
-    std::vector<double> x_vec(x_pinocchio.data(), x_pinocchio.data() + x_pinocchio.size());
-    ::casadi::DM x_dm = ::casadi::DM(x_vec);
-    ::casadi::DM target_dm = ::casadi::DM(goal_z);
-    ::casadi::DM weight_dm = ::casadi::DM(weight);
-    
-    // Evaluate cached function (fast!)
-    ::casadi::DM hess_dm = height_hess_fn_(::casadi::DMVector{x_dm, target_dm, weight_dm})[0];
-    
-    // Convert back to Eigen (full state size)
-    int nx = model_.nq + model_.nv;
-    Eigen::MatrixXd hessian(nx, nx);
-    for (int i = 0; i < nx; i++) {
-        for (int j = 0; j < nx; j++) {
-            hessian(i, j) = double(hess_dm(i, j));
-        }
-    }
-
-    return convertPinocchioHessianToMuJoCo(hessian, model_.nq);
+    const Eigen::VectorXd xp = convertMuJoCoToPinocchio(x, model_.nq);
+    Eigen::MatrixXd hess = evalDense(height_hess_fn_, {{xp.data(), (casadi_int)xp.size()}, {&goal_z, 1}, {&weight, 1}});
+    return convertPinocchioHessianToMuJoCo(hess, model_.nq);
 }
 
 Eigen::VectorXd symDerivatives::VelocityGrad(const Eigen::VectorXd& x,
@@ -303,21 +325,8 @@ Eigen::VectorXd symDerivatives::VelocityGrad(const Eigen::VectorXd& x,
     }
     
     // No Pinocchio quaternion conversion needed — only uses velocity states directly
-    // Convert inputs to CasADi format
-    std::vector<double> x_vec(x.data(), x.data() + x.size());
-    ::casadi::DM x_dm = ::casadi::DM(x_vec);
-    ::casadi::DM weight_dm = ::casadi::DM(weight);
-    
-    // Evaluate cached function (fast!)
-    ::casadi::DM grad_dm = vel_grad_fn_(::casadi::DMVector{x_dm, weight_dm})[0];
-    
-    // Convert back to Eigen (full state size)
-    int nx = model_.nq + model_.nv;
-    Eigen::VectorXd gradient(nx);
-    for (int i = 0; i < nx; i++) {
-        gradient(i) = double(grad_dm(i));
-    }
-    
+    const Eigen::VectorXd& xp = x;  // velocity terms use the MuJoCo state directly
+    const Eigen::VectorXd gradient = evalDenseVec(vel_grad_fn_, {{xp.data(), (casadi_int)xp.size()}, {&weight, 1}});
     return gradient;
 }
 
@@ -331,24 +340,9 @@ Eigen::MatrixXd symDerivatives::VelocityHess(const Eigen::VectorXd& x,
     }
     
     // No Pinocchio quaternion conversion needed — only uses velocity states directly
-    // Convert inputs to CasADi format
-    std::vector<double> x_vec(x.data(), x.data() + x.size());
-    ::casadi::DM x_dm = ::casadi::DM(x_vec);
-    ::casadi::DM weight_dm = ::casadi::DM(weight);
-    
-    // Evaluate cached function (fast!)
-    ::casadi::DM hess_dm = vel_hess_fn_(::casadi::DMVector{x_dm, weight_dm})[0];
-    
-    // Convert back to Eigen (full state size)
-    int nx = model_.nq + model_.nv;
-    Eigen::MatrixXd hessian(nx, nx);
-    for (int i = 0; i < nx; i++) {
-        for (int j = 0; j < nx; j++) {
-            hessian(i, j) = double(hess_dm(i, j));
-        }
-    }
-    
-    return hessian;
+    const Eigen::VectorXd& xp = x;  // velocity terms use the MuJoCo state directly
+    Eigen::MatrixXd hess = evalDense(vel_hess_fn_, {{xp.data(), (casadi_int)xp.size()}, {&weight, 1}});
+    return hess;
 }
 
 Eigen::VectorXd symDerivatives::JointVelGrad(const Eigen::VectorXd& x, double weight) {
@@ -358,18 +352,8 @@ Eigen::VectorXd symDerivatives::JointVelGrad(const Eigen::VectorXd& x, double we
     }
     
     // No Pinocchio quaternion conversion needed — only uses velocity states directly
-    std::vector<double> x_vec(x.data(), x.data() + x.size());
-    ::casadi::DM x_dm = ::casadi::DM(x_vec);
-    ::casadi::DM weight_dm = ::casadi::DM(weight);
-    
-    ::casadi::DM grad_dm = joint_vel_grad_fn_(::casadi::DMVector{x_dm, weight_dm})[0];
-    
-    int nx = model_.nq + model_.nv;
-    Eigen::VectorXd gradient(nx);
-    for (int i = 0; i < nx; i++) {
-        gradient(i) = double(grad_dm(i));
-    }
-    
+    const Eigen::VectorXd& xp = x;  // velocity terms use the MuJoCo state directly
+    const Eigen::VectorXd gradient = evalDenseVec(joint_vel_grad_fn_, {{xp.data(), (casadi_int)xp.size()}, {&weight, 1}});
     return gradient;
 }
 
@@ -380,21 +364,9 @@ Eigen::MatrixXd symDerivatives::JointVelHess(const Eigen::VectorXd& x, double we
     }
     
     // No Pinocchio quaternion conversion needed — only uses velocity states directly
-    std::vector<double> x_vec(x.data(), x.data() + x.size());
-    ::casadi::DM x_dm = ::casadi::DM(x_vec);
-    ::casadi::DM weight_dm = ::casadi::DM(weight);
-    
-    ::casadi::DM hess_dm = joint_vel_hess_fn_(::casadi::DMVector{x_dm, weight_dm})[0];
-    
-    int nx = model_.nq + model_.nv;
-    Eigen::MatrixXd hessian(nx, nx);
-    for (int i = 0; i < nx; i++) {
-        for (int j = 0; j < nx; j++) {
-            hessian(i, j) = double(hess_dm(i, j));
-        }
-    }
-    
-    return hessian;
+    const Eigen::VectorXd& xp = x;  // velocity terms use the MuJoCo state directly
+    Eigen::MatrixXd hess = evalDense(joint_vel_hess_fn_, {{xp.data(), (casadi_int)xp.size()}, {&weight, 1}});
+    return hess;
 }
 
 // Upright posture derivatives
@@ -405,18 +377,8 @@ Eigen::VectorXd symDerivatives::UprightGrad(const Eigen::VectorXd& x, double w_u
         upright_functions_built_ = true;
     }
     
-    Eigen::VectorXd x_pinocchio = convertMuJoCoToPinocchio(x, model_.nq);
-    std::vector<double> x_vec(x_pinocchio.data(), x_pinocchio.data() + x_pinocchio.size());
-    
-    ::casadi::DM x_dm = ::casadi::DM(x_vec);
-    ::casadi::DM w_dm = ::casadi::DM(w_upright);
-    
-    // Evaluate function using proper CasADi vector syntax
-    ::casadi::DM grad_dm = upright_grad_fn_(::casadi::DMVector{x_dm, w_dm})[0];
-    
-    // Convert back to Eigen
-    std::vector<double> grad_vec = grad_dm.get_elements();
-    Eigen::VectorXd gradient = Eigen::Map<Eigen::VectorXd>(grad_vec.data(), grad_vec.size());
+    const Eigen::VectorXd xp = convertMuJoCoToPinocchio(x, model_.nq);
+    const Eigen::VectorXd gradient = evalDenseVec(upright_grad_fn_, {{xp.data(), (casadi_int)xp.size()}, {&w_upright, 1}});
     return convertPinocchioGradientToMuJoCo(gradient, model_.nq);
 }
 
@@ -427,20 +389,8 @@ Eigen::MatrixXd symDerivatives::UprightHess(const Eigen::VectorXd& x, double w_u
         upright_functions_built_ = true;
     }
     
-    Eigen::VectorXd x_pinocchio = convertMuJoCoToPinocchio(x, model_.nq);
-    std::vector<double> x_vec(x_pinocchio.data(), x_pinocchio.data() + x_pinocchio.size());
-    
-    ::casadi::DM x_dm = ::casadi::DM(x_vec);
-    ::casadi::DM w_dm = ::casadi::DM(w_upright);
-    
-    // Evaluate function using proper CasADi vector syntax
-    ::casadi::DM hess_dm = upright_hess_fn_(::casadi::DMVector{x_dm, w_dm})[0];
-    
-    // Convert back to Eigen
-    std::vector<double> hess_vec = hess_dm.get_elements();
-    Eigen::MatrixXd hess = Eigen::Map<Eigen::MatrixXd>(hess_vec.data(), nx_, nx_);
-
-    // Ensure symmetry (CasADi Hessian should already be symmetric)
+    const Eigen::VectorXd xp = convertMuJoCoToPinocchio(x, model_.nq);
+    Eigen::MatrixXd hess = evalDense(upright_hess_fn_, {{xp.data(), (casadi_int)xp.size()}, {&w_upright, 1}});
     hess = 0.5 * (hess + hess.transpose());
     return convertPinocchioHessianToMuJoCo(hess, model_.nq);
 }
@@ -617,19 +567,8 @@ Eigen::VectorXd symDerivatives::BalanceGrad(const Eigen::VectorXd& x,
         return Eigen::VectorXd::Zero(nx_);
     }
     
-    Eigen::VectorXd x_pinocchio = convertMuJoCoToPinocchio(x, model_.nq);
-    std::vector<double> x_vec(x_pinocchio.data(), x_pinocchio.data() + x_pinocchio.size());
-    
-    ::casadi::DM x_dm = ::casadi::DM(x_vec);
-    ::casadi::DM p_support_dm = ::casadi::DM({p_support[0], p_support[1]});
-    ::casadi::DM w_dm = ::casadi::DM(w_balance);
-    
-    // Evaluate function
-    ::casadi::DM grad_dm = balance_grad_fn_(::casadi::DMVector{x_dm, p_support_dm, w_dm})[0];
-    
-    // Convert back to Eigen
-    std::vector<double> grad_vec = grad_dm.get_elements();
-    Eigen::VectorXd gradient = Eigen::Map<Eigen::VectorXd>(grad_vec.data(), grad_vec.size());
+    const Eigen::VectorXd xp = convertMuJoCoToPinocchio(x, model_.nq);
+    const Eigen::VectorXd gradient = evalDenseVec(balance_grad_fn_, {{xp.data(), (casadi_int)xp.size()}, {p_support.data(), 2}, {&w_balance, 1}});
     return convertPinocchioGradientToMuJoCo(gradient, model_.nq);
 }
 
@@ -647,21 +586,8 @@ Eigen::MatrixXd symDerivatives::BalanceHess(const Eigen::VectorXd& x,
         return Eigen::MatrixXd::Zero(nx_, nx_);
     }
     
-    Eigen::VectorXd x_pinocchio = convertMuJoCoToPinocchio(x, model_.nq);
-    std::vector<double> x_vec(x_pinocchio.data(), x_pinocchio.data() + x_pinocchio.size());
-    
-    ::casadi::DM x_dm = ::casadi::DM(x_vec);
-    ::casadi::DM p_support_dm = ::casadi::DM({p_support[0], p_support[1]});
-    ::casadi::DM w_dm = ::casadi::DM(w_balance);
-    
-    // Evaluate function
-    ::casadi::DM hess_dm = balance_hess_fn_(::casadi::DMVector{x_dm, p_support_dm, w_dm})[0];
-    
-    // Convert back to Eigen
-    std::vector<double> hess_vec = hess_dm.get_elements();
-    Eigen::MatrixXd hess = Eigen::Map<Eigen::MatrixXd>(hess_vec.data(), nx_, nx_);
-
-    // Ensure symmetry
+    const Eigen::VectorXd xp = convertMuJoCoToPinocchio(x, model_.nq);
+    Eigen::MatrixXd hess = evalDense(balance_hess_fn_, {{xp.data(), (casadi_int)xp.size()}, {p_support.data(), 2}, {&w_balance, 1}});
     hess = 0.5 * (hess + hess.transpose());
     return convertPinocchioHessianToMuJoCo(hess, model_.nq);
 }
@@ -743,13 +669,8 @@ Eigen::VectorXd symDerivatives::PelvisFeetGrad(const Eigen::VectorXd& x, double 
         pelvis_feet_functions_built_ = true;
     }
     if (w == 0.0) return Eigen::VectorXd::Zero(nx_);
-    Eigen::VectorXd x_pin = convertMuJoCoToPinocchio(x, model_.nq);
-    std::vector<double> x_vec(x_pin.data(), x_pin.data() + x_pin.size());
-    ::casadi::DM x_dm = ::casadi::DM(x_vec);
-    ::casadi::DM w_dm = ::casadi::DM(w);
-    ::casadi::DM grad_dm = pelvis_feet_grad_fn_(::casadi::DMVector{x_dm, w_dm})[0];
-    std::vector<double> grad_vec = grad_dm.get_elements();
-    Eigen::VectorXd gradient = Eigen::Map<Eigen::VectorXd>(grad_vec.data(), grad_vec.size());
+    const Eigen::VectorXd xp = convertMuJoCoToPinocchio(x, model_.nq);
+    const Eigen::VectorXd gradient = evalDenseVec(pelvis_feet_grad_fn_, {{xp.data(), (casadi_int)xp.size()}, {&w, 1}});
     return convertPinocchioGradientToMuJoCo(gradient, model_.nq);
 }
 
@@ -759,13 +680,8 @@ Eigen::MatrixXd symDerivatives::PelvisFeetHess(const Eigen::VectorXd& x, double 
         pelvis_feet_functions_built_ = true;
     }
     if (w == 0.0) return Eigen::MatrixXd::Zero(nx_, nx_);
-    Eigen::VectorXd x_pin = convertMuJoCoToPinocchio(x, model_.nq);
-    std::vector<double> x_vec(x_pin.data(), x_pin.data() + x_pin.size());
-    ::casadi::DM x_dm = ::casadi::DM(x_vec);
-    ::casadi::DM w_dm = ::casadi::DM(w);
-    ::casadi::DM hess_dm = pelvis_feet_hess_fn_(::casadi::DMVector{x_dm, w_dm})[0];
-    std::vector<double> hess_vec = hess_dm.get_elements();
-    Eigen::MatrixXd hess = Eigen::Map<Eigen::MatrixXd>(hess_vec.data(), nx_, nx_);
+    const Eigen::VectorXd xp = convertMuJoCoToPinocchio(x, model_.nq);
+    Eigen::MatrixXd hess = evalDense(pelvis_feet_hess_fn_, {{xp.data(), (casadi_int)xp.size()}, {&w, 1}});
     hess = 0.5 * (hess + hess.transpose());
     return convertPinocchioHessianToMuJoCo(hess, model_.nq);
 }
@@ -816,12 +732,9 @@ Eigen::VectorXd symDerivatives::FootAnchorGrad(const Eigen::VectorXd& x, int ee,
         foot_anchor_functions_built_ = true;
     }
     if (w == 0.0) return Eigen::VectorXd::Zero(nx_);
-    Eigen::VectorXd x_pin = convertMuJoCoToPinocchio(x, model_.nq);
-    std::vector<double> x_vec(x_pin.data(), x_pin.data() + x_pin.size());
-    ::casadi::DM out = foot_anchor_grad_fn_[ee](::casadi::DMVector{
-        ::casadi::DM(x_vec), ::casadi::DM({anchor(0), anchor(1), anchor(2)}), ::casadi::DM(w)})[0];
-    std::vector<double> v = out.get_elements();
-    return convertPinocchioGradientToMuJoCo(Eigen::Map<Eigen::VectorXd>(v.data(), v.size()), model_.nq);
+    const Eigen::VectorXd xp = convertMuJoCoToPinocchio(x, model_.nq);
+    const Eigen::VectorXd gradient = evalDenseVec(foot_anchor_grad_fn_[ee], {{xp.data(), (casadi_int)xp.size()}, {anchor.data(), 3}, {&w, 1}});
+    return convertPinocchioGradientToMuJoCo(gradient, model_.nq);
 }
 
 Eigen::MatrixXd symDerivatives::FootAnchorHess(const Eigen::VectorXd& x, int ee,
@@ -831,12 +744,8 @@ Eigen::MatrixXd symDerivatives::FootAnchorHess(const Eigen::VectorXd& x, int ee,
         foot_anchor_functions_built_ = true;
     }
     if (w == 0.0) return Eigen::MatrixXd::Zero(nx_, nx_);
-    Eigen::VectorXd x_pin = convertMuJoCoToPinocchio(x, model_.nq);
-    std::vector<double> x_vec(x_pin.data(), x_pin.data() + x_pin.size());
-    ::casadi::DM out = foot_anchor_hess_fn_[ee](::casadi::DMVector{
-        ::casadi::DM(x_vec), ::casadi::DM({anchor(0), anchor(1), anchor(2)}), ::casadi::DM(w)})[0];
-    std::vector<double> v = out.get_elements();
-    Eigen::MatrixXd hess = Eigen::Map<Eigen::MatrixXd>(v.data(), nx_, nx_);
+    const Eigen::VectorXd xp = convertMuJoCoToPinocchio(x, model_.nq);
+    Eigen::MatrixXd hess = evalDense(foot_anchor_hess_fn_[ee], {{xp.data(), (casadi_int)xp.size()}, {anchor.data(), 3}, {&w, 1}});
     hess = 0.5 * (hess + hess.transpose());
     return convertPinocchioHessianToMuJoCo(hess, model_.nq);
 }
@@ -896,12 +805,9 @@ Eigen::VectorXd symDerivatives::FootHeightGrad(const Eigen::VectorXd& x, int ee,
         foot_height_functions_built_ = true;
     }
     if (w == 0.0) return Eigen::VectorXd::Zero(nx_);
-    Eigen::VectorXd x_pin = convertMuJoCoToPinocchio(x, model_.nq);
-    std::vector<double> x_vec(x_pin.data(), x_pin.data() + x_pin.size());
-    ::casadi::DM out = foot_height_grad_fn_[ee](::casadi::DMVector{
-        ::casadi::DM(x_vec), ::casadi::DM(h), ::casadi::DM(w)})[0];
-    std::vector<double> v = out.get_elements();
-    return convertPinocchioGradientToMuJoCo(Eigen::Map<Eigen::VectorXd>(v.data(), v.size()), model_.nq);
+    const Eigen::VectorXd xp = convertMuJoCoToPinocchio(x, model_.nq);
+    const Eigen::VectorXd gradient = evalDenseVec(foot_height_grad_fn_[ee], {{xp.data(), (casadi_int)xp.size()}, {&h, 1}, {&w, 1}});
+    return convertPinocchioGradientToMuJoCo(gradient, model_.nq);
 }
 
 Eigen::MatrixXd symDerivatives::FootHeightHess(const Eigen::VectorXd& x, int ee, double h, double w) {
@@ -910,12 +816,8 @@ Eigen::MatrixXd symDerivatives::FootHeightHess(const Eigen::VectorXd& x, int ee,
         foot_height_functions_built_ = true;
     }
     if (w == 0.0) return Eigen::MatrixXd::Zero(nx_, nx_);
-    Eigen::VectorXd x_pin = convertMuJoCoToPinocchio(x, model_.nq);
-    std::vector<double> x_vec(x_pin.data(), x_pin.data() + x_pin.size());
-    ::casadi::DM out = foot_height_hess_fn_[ee](::casadi::DMVector{
-        ::casadi::DM(x_vec), ::casadi::DM(h), ::casadi::DM(w)})[0];
-    std::vector<double> v = out.get_elements();
-    Eigen::MatrixXd hess = Eigen::Map<Eigen::MatrixXd>(v.data(), nx_, nx_);
+    const Eigen::VectorXd xp = convertMuJoCoToPinocchio(x, model_.nq);
+    Eigen::MatrixXd hess = evalDense(foot_height_hess_fn_[ee], {{xp.data(), (casadi_int)xp.size()}, {&h, 1}, {&w, 1}});
     hess = 0.5 * (hess + hess.transpose());
     return convertPinocchioHessianToMuJoCo(hess, model_.nq);
 }
@@ -927,12 +829,9 @@ Eigen::VectorXd symDerivatives::FootXYGrad(const Eigen::VectorXd& x, int ee, con
         foot_height_functions_built_ = true;
     }
     if (w == 0.0) return Eigen::VectorXd::Zero(nx_);
-    Eigen::VectorXd x_pin = convertMuJoCoToPinocchio(x, model_.nq);
-    std::vector<double> x_vec(x_pin.data(), x_pin.data() + x_pin.size());
-    ::casadi::DM out = foot_xy_grad_fn_[ee](::casadi::DMVector{
-        ::casadi::DM(x_vec), ::casadi::DM({target(0), target(1)}), ::casadi::DM(w)})[0];
-    std::vector<double> v = out.get_elements();
-    return convertPinocchioGradientToMuJoCo(Eigen::Map<Eigen::VectorXd>(v.data(), v.size()), model_.nq);
+    const Eigen::VectorXd xp = convertMuJoCoToPinocchio(x, model_.nq);
+    const Eigen::VectorXd gradient = evalDenseVec(foot_xy_grad_fn_[ee], {{xp.data(), (casadi_int)xp.size()}, {target.data(), 2}, {&w, 1}});
+    return convertPinocchioGradientToMuJoCo(gradient, model_.nq);
 }
 
 Eigen::MatrixXd symDerivatives::FootXYHess(const Eigen::VectorXd& x, int ee, const Eigen::Vector2d& target,
@@ -942,12 +841,8 @@ Eigen::MatrixXd symDerivatives::FootXYHess(const Eigen::VectorXd& x, int ee, con
         foot_height_functions_built_ = true;
     }
     if (w == 0.0) return Eigen::MatrixXd::Zero(nx_, nx_);
-    Eigen::VectorXd x_pin = convertMuJoCoToPinocchio(x, model_.nq);
-    std::vector<double> x_vec(x_pin.data(), x_pin.data() + x_pin.size());
-    ::casadi::DM out = foot_xy_hess_fn_[ee](::casadi::DMVector{
-        ::casadi::DM(x_vec), ::casadi::DM({target(0), target(1)}), ::casadi::DM(w)})[0];
-    std::vector<double> v = out.get_elements();
-    Eigen::MatrixXd hess = Eigen::Map<Eigen::MatrixXd>(v.data(), nx_, nx_);
+    const Eigen::VectorXd xp = convertMuJoCoToPinocchio(x, model_.nq);
+    Eigen::MatrixXd hess = evalDense(foot_xy_hess_fn_[ee], {{xp.data(), (casadi_int)xp.size()}, {target.data(), 2}, {&w, 1}});
     hess = 0.5 * (hess + hess.transpose());
     return convertPinocchioHessianToMuJoCo(hess, model_.nq);
 }
@@ -1054,12 +949,8 @@ Eigen::VectorXd symDerivatives::WalkGrad(const Eigen::VectorXd& x,
         walk_functions_built_ = true;
     }
     if (w == 0.0) return Eigen::VectorXd::Zero(nx_);
-    Eigen::VectorXd x_pin = convertMuJoCoToPinocchio(x, model_.nq);
-    std::vector<double> x_vec(x_pin.data(), x_pin.data() + x_pin.size());
-    ::casadi::DM grad_dm = walk_grad_fn_(::casadi::DMVector{
-        ::casadi::DM(x_vec), ::casadi::DM(w), ::casadi::DM(S), ::casadi::DM(speed_goal)})[0];
-    std::vector<double> v = grad_dm.get_elements();
-    Eigen::VectorXd gradient = Eigen::Map<Eigen::VectorXd>(v.data(), v.size());
+    const Eigen::VectorXd xp = convertMuJoCoToPinocchio(x, model_.nq);
+    const Eigen::VectorXd gradient = evalDenseVec(walk_grad_fn_, {{xp.data(), (casadi_int)xp.size()}, {&w, 1}, {&S, 1}, {&speed_goal, 1}});
     return convertPinocchioGradientToMuJoCo(gradient, model_.nq);
 }
 
@@ -1070,12 +961,8 @@ Eigen::MatrixXd symDerivatives::WalkHess(const Eigen::VectorXd& x,
         walk_functions_built_ = true;
     }
     if (w == 0.0) return Eigen::MatrixXd::Zero(nx_, nx_);
-    Eigen::VectorXd x_pin = convertMuJoCoToPinocchio(x, model_.nq);
-    std::vector<double> x_vec(x_pin.data(), x_pin.data() + x_pin.size());
-    ::casadi::DM hess_dm = walk_hess_fn_(::casadi::DMVector{
-        ::casadi::DM(x_vec), ::casadi::DM(w), ::casadi::DM(S), ::casadi::DM(speed_goal)})[0];
-    std::vector<double> v = hess_dm.get_elements();
-    Eigen::MatrixXd hess = Eigen::Map<Eigen::MatrixXd>(v.data(), nx_, nx_);
+    const Eigen::VectorXd xp = convertMuJoCoToPinocchio(x, model_.nq);
+    Eigen::MatrixXd hess = evalDense(walk_hess_fn_, {{xp.data(), (casadi_int)xp.size()}, {&w, 1}, {&S, 1}, {&speed_goal, 1}});
     hess = 0.5 * (hess + hess.transpose());
     return convertPinocchioHessianToMuJoCo(hess, model_.nq);
 }

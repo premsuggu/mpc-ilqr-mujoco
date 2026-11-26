@@ -7,8 +7,8 @@ math, see `docs/Report - Telekinesis.md`.
 Status (2026-11-26): H1 walks at 0.10 and 0.15 m/s for 20 s in simulation (real gravity,
 dt 0.01), max tilt about 2 deg, feet landing within 1-2 cm of their planned footholds, and it
 survives +/-0.05 m/s kicks to the initial velocity. Open: hard landings (touchdown speed),
-speed above 0.15 m/s, model mismatch and noise, and run time (about 1.5 s of computation per
-10 ms step).
+speed above 0.15 m/s, model mismatch and noise, and run time (about 0.22 s of computation per
+10 ms step with 9 threads, i.e. ~20x slower than real time).
 
 ## 1. The pieces
 
@@ -96,7 +96,8 @@ python tests/tools/evaluate_run.py tests/investigation/walking/config_h1_linefee
 WAYLAND_DISPLAY= python simulate.py --traj tests/investigation/walking/results_linefeet_walk_v015/q_optimal.csv
 ```
 
-A 10 s walk takes 25-30 min (single-threaded). `humanoid_mpc` does not create its results
+A 10 s walk takes about 4 min with 9 threads (`ilqr_settings.num_threads`, default all cores;
+results are byte-identical for any thread count). `humanoid_mpc` does not create its results
 folder. `WAYLAND_DISPLAY=` is needed under WSLg, where GLFW's Wayland backend fails.
 
 ### 2.1 Evaluator checks (`tests/tools/evaluate_run.py`)
@@ -122,8 +123,9 @@ when the heel lifts before the scheduled lift-off, which is toe-off, not sliding
 - `cost_breakdown_horizon.csv`: each term summed over the whole planned horizon, plus
   `terminal`; the columns add up to `total_cost`. A plan that predicts a fall shows up here
   (large `upright` / `posture`) while the t = 0 breakdown still looks fine.
-- Profiling build: `cmake -S . -B build-prof -DENABLE_PROFILING=ON`. About 66 % of the time is
-  finite-difference linearization, 17 % line search, 13 % cost derivatives.
+- Profiling build: `cmake -S . -B build-prof -DENABLE_PROFILING=ON`. With 9 threads, per solver
+  iteration: FD linearization ~43 ms, line search ~11 ms, backward pass ~6 ms (sequential),
+  cost derivatives ~1 ms.
 
 ## 3. Known limitations / next steps
 
@@ -133,5 +135,6 @@ when the heel lifts before the scheduled lift-off, which is toe-off, not sliding
   steps and probably a longer horizon.
 - **Perfect model**: the simulated robot is exactly the planner's model; no noise, delay, or
   parameter mismatch yet.
-- **Run time**: single-threaded, about 1.5 s per 10 ms step; most of it is parallelizable per
-  horizon node.
+- **Run time**: ~0.22 s per 10 ms step with 9 threads (7x faster than before Phase B). Real time
+  needs another ~20x: fewer iterations per step, cheaper FD (e.g. fewer perturbed columns), a
+  shorter or coarser horizon.

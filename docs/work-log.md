@@ -729,3 +729,27 @@ Nothing falls any more. Remaining: stance slip at 0.15 m/s and with foot placeme
 **Phase A deliverables:** `config_h1_linefeet_walk_v010.yaml` `W_gait_xy` 3e3 -> 3e4; `config_h1_linefeet_stepping_inplace.yaml` 0 -> 1e4; new `config_h1_linefeet_walk_v015.yaml` (same weights as 0.10) + `data/h1/stepping/{q,v,contact}_walk_v015.csv` (`make_gait_ref.py --speed 0.15`, verified byte-reproducible); evaluator `--contact`; new `docs/walking.md` (pipeline, running, evaluator checks, diagnostics, limitations); `AGENTS.md` status updated (walking no longer "unsolved") and pointed at `docs/walking.md`. No core (`src/ilqr`) change in Phase A, so the regression suite was not re-required. Final check: the three committed configs re-run from the repo files are bit-identical to the sweep runs.
 
 **Open after Phase A:** hard landings (touchdown speed). Proposed: a swing-foot velocity cost near touchdown (new cost term, needs approval). Next per plan: Phase B (parallel solver).
+
+### Phase B (user-approved; 2026-11-26): parallel solver — 7.2x faster, bit-identical
+
+**Goal:** faster MPC steps without changing any result. **Result:** 1561 -> 218 ms per 10 ms MPC step on the walking config (9 threads, WSL2 i5-12500H), single-threaded 1561 -> ~940 ms; every output byte-identical to the pre-Phase-B code.
+
+| per solver iteration | before | after (9 threads) |
+|---|---|---|
+| FD linearization | 352 ms | 43 ms |
+| line search | 75 ms | 11 ms |
+| cost derivatives (`costQuadratics`) | 71 ms | 0.8 ms |
+| cost evaluation (`computeTotalCost`) | 4.4 ms | 0.28 ms |
+| backward pass (sequential) | 5.5 ms | 5.7 ms |
+
+**What changed:**
+1. `include/ilqr/thread_pool.hpp` (new, header-only, std only): fixed pool, `parallelFor(begin, end, body(i, worker))`, caller works as worker 0, first exception rethrown, `ThreadPool::currentWorker()` (thread-local; -1 outside a pool). Size 1 runs inline on the original path.
+2. `RobotUtils::setNumWorkers(n)`: per-worker copies of the scratch / FD-seed / FD-work `mjData`; `scratch()` returns the calling worker's buffer (else `data_temp_`), used by rollouts and all kinematics helpers. `linearizeDynamicsFD` no longer writes the live `data_` (it seeded through it and restored it): the seed is a copy of `data_` with (x, u) applied. QACC debug logger serialized with a mutex.
+3. `iLQR::setNumThreads(n)` / `ilqr_settings.num_threads` (default 0 = all hardware threads): `computeLinearization` and `computeCostQuadratics` (node 0 first, so lazily built CasADi functions exist before workers start) run per node in parallel; the line search evaluates candidates in batches of `numThreads()` (largest alpha first) and accepts the first acceptable one in order, i.e. exactly the sequential choice.
+4. **CasADi evaluation without DM objects** (`derivatives.cpp` `evalDense()`): the 20 gradient/Hessian calls built `casadi::DM` inputs and read Hessians element by element (`double(hess_dm(i, j))`, 51x51 DMs per Hessian per term per node). DM/Sparsity construction goes through CasADi-internal global mutexes, which serialized the parallel pass (only 71 -> 55 ms on 9 threads) — and was most of the cost even single-threaded. Now: raw `f(arg, res, iw, w, mem)` with per-thread work vectors and `checkout()/release()`, output scattered by its sparsity: 71 -> 0.8 ms.
+5. FD perturbations reset the work buffer with `mj_setState(mjSTATE_INTEGRATION)` from the seed instead of `mj_copyData` (1.4 vs 32.5 us on H1; the copies were memory-bandwidth bound across workers): linearization 77 -> 43 ms at 9 threads.
+6. `computeCoM` / `computeEEPos` use `mj_kinematics`, `computeCoMVelocity` `mj_kinematics + mj_comPos + mj_comVel`, instead of a full `mj_forward` (dynamics + contacts) just to read positions/velocities: cost evaluation 4.4 -> 0.28 ms.
+
+**Verification:** new `tests/ilqr/test_parallel_solver.cpp` (thread pool semantics; FD A/B, kinematics and rollouts on 4 workers bit-identical to single-threaded at 24 walking states; live state untouched). New `tests/regression/parallel/check_bit_identical.sh`: 150 walking steps (first swing included) with 1 and 9 threads -> `q_optimal`, `u_optimal`, `cost_breakdown`, `cost_breakdown_horizon` byte-identical, and `q_optimal` identical to the first 150 steps of the pre-Phase-B committed 0.10 m/s run (checked after each of changes 4-6). All unit tests pass (`test_cost_gradient_consistency` re-validates every derivative after the CasADi change). Real-gravity suite: see below.
+
+**Regression (Phase B):** real-gravity suite ALL PASS, and all five runs' `q_optimal.csv` are byte-identical to the previous (pre-Phase-B) suite results. Note the suite runs its 5 configs concurrently, each with 9 threads, so its per-step times (320-560 ms) are oversubscribed numbers, not single-run speed.

@@ -72,6 +72,10 @@ struct MpcParams {
         // step is microscopic and the relative-change test stops the solve after one iteration
         // (a stall that looks like convergence; docs/work-log.md Phase 35).
         bool reset_regularization = true;
+        // Worker threads per solve (FD linearization, cost derivatives, line-search candidates).
+        // 0 = all hardware threads, 1 = single-threaded. Results are bit-identical for any value
+        // (docs/work-log.md Phase 35, Phase B).
+        int num_threads = 0;
         int max_iterations;
         double tolerance;
         double reg_min;

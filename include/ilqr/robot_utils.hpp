@@ -150,6 +150,15 @@ public:
     void initializeStandingPose();
     void computeGravComp(Eigen::VectorXd& ugrav) const;
 
+    // Per-worker MuJoCo scratch buffers for multithreaded solver work (docs/work-log.md Phase 35,
+    // Phase B). Allocates n sets (scratch, FD seed, FD work); n <= 1 frees them. Inside a
+    // ThreadPool::parallelFor body, every RobotUtils method that needs scratch memory (rollouts,
+    // FD linearization, kinematics helpers) uses the calling worker's set; everywhere else it uses
+    // the shared data_temp_ / data_fd_ / data_fd_work_ exactly as before. The live data_ is only
+    // read by these methods, so they may run concurrently on different workers.
+    void setNumWorkers(int n);
+    int numWorkers() const { return static_cast<int>(worker_scratch_.size()); }
+
     mjModel* model() const { return model_; }
     mjData* data() const { return data_; }
     void setGravity(double gx = 0.0, double gy = 0.0, double gz = 0.0);
@@ -171,6 +180,11 @@ private:
     mjData* data_temp_;  // For finite difference computations
     mjData* data_fd_;      // Frozen warm-started seed (x,u) for linearizeDynamicsFD's perturbations
     mjData* data_fd_work_; // Per-perturbation working copy, reset from data_fd_ before each step
+    // Per-worker copies of data_temp_ / data_fd_ / data_fd_work_ (see setNumWorkers()).
+    std::vector<mjData*> worker_scratch_, worker_fd_seed_, worker_fd_work_;
+    void freeWorkers();
+    // Scratch buffer for the calling thread: its worker's copy inside a parallelFor, else data_temp_.
+    mjData* scratch() const;
 
     // Dimensions
     int nx_, nu_;  // State and control dimensions

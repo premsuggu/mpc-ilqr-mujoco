@@ -3,6 +3,8 @@
 #include "ilqr/robot_utils.hpp"
 #include "ilqr/derivatives.hpp"
 #include "ilqr/norm.hpp"
+#include "ilqr/thread_pool.hpp"
+#include <memory>
 #include <vector>
 #include <map>
 #include <string>
@@ -28,6 +30,12 @@ public:
     // See Config::MPCConfig::ILQRSettings::reset_regularization (docs/work-log.md Phase 35)
     void setResetRegularization(bool reset) { reset_regularization_ = reset; }
     double regularization() const { return reg_lambda_; }
+
+    // Worker threads for the per-node / per-candidate work of a solve (FD linearization, cost
+    // derivatives, line-search candidates). 1 = the original single-threaded code path; n > 1
+    // gives bit-identical results, only faster (docs/work-log.md Phase 35, Phase B).
+    void setNumThreads(int n);
+    int numThreads() const { return pool_ ? pool_->size() : 1; }
     
     // Finite difference configuration (DeepMind MJPC compatible)
     void setFiniteDiffParams(double fd_tol, int fd_mode) {
@@ -132,6 +140,8 @@ private:
     int max_iterations_;
     double tolerance_;
     bool reset_regularization_ = true;
+    std::unique_ptr<ilqr::ThreadPool> pool_;  // null = single-threaded
+    void parallelFor(int begin, int end, const std::function<void(int, int)>& body);
     
     // Solver settings (configurable)
     double reg_min_;

@@ -150,11 +150,26 @@ void iLQR::forwardRolloutNominal() {
     }
 }
 
-void iLQR::computeLinearization() {
-    // Compute A_t, B_t matrices via finite differences
-    for (int t = 0; t < N_; ++t) {
-        robot_.linearizeDynamicsFD(xbar_[t], ubar_[t], A_[t], B_[t]);
+void iLQR::setNumThreads(int n) {
+    pool_.reset();
+    if (n > 1) pool_ = std::make_unique<ilqr::ThreadPool>(n);
+    robot_.setNumWorkers(n > 1 ? n : 0);
+}
+
+void iLQR::parallelFor(int begin, int end, const std::function<void(int, int)>& body) {
+    if (pool_) {
+        pool_->parallelFor(begin, end, body);
+    } else {
+        for (int i = begin; i < end; ++i) body(i, 0);
     }
+}
+
+void iLQR::computeLinearization() {
+    // Compute A_t, B_t matrices via finite differences. Nodes are independent: each starts from
+    // a full copy of the live state (RobotUtils::linearizeDynamicsFD), so they run in parallel.
+    parallelFor(0, N_, [&](int t, int) {
+        robot_.linearizeDynamicsFD(xbar_[t], ubar_[t], A_[t], B_[t]);
+    });
 }
 
 // Get norm params with default fallback
@@ -170,8 +185,11 @@ void iLQR::computeCostQuadratics(const std::vector<Eigen::VectorXd>& x_ref,
     x_ref_ = x_ref;
     u_ref_ = u_ref;
     
-    // Compute cost gradients and Hessians for all time steps
-    for (int t = 0; t < N_; ++t) {
+    // Compute cost gradients and Hessians for all time steps. Each node writes only its own
+    // lx_[t] / lu_[t] / lxx_[t] / luu_[t] / lxu_[t], so nodes run in parallel; node 0 runs first
+    // on its own so that symDerivatives' lazily built CasADi functions are created before any
+    // worker thread can race on building them.
+    auto node = [&](int t, int) {
         Eigen::VectorXd x_err = xbar_[t] - x_ref[t];
         Eigen::VectorXd u_err = ubar_[t] - u_ref[t];
         
@@ -231,7 +249,9 @@ void iLQR::computeCostQuadratics(const std::vector<Eigen::VectorXd>& x_ref,
         if (robot_.getWalkWeight() > 0.0) {
             addWalkCostDerivatives(t);
         }
-    }
+    };
+    node(0, 0);
+    parallelFor(1, N_, node);
     
     // Terminal cost (only joint limits, no control constraints)
     Eigen::VectorXd x_err_N = xbar_[N_] - x_ref[N_];
@@ -401,42 +421,51 @@ bool iLQR::forwardPassLineSearch(const Eigen::VectorXd& x0,
         alphas[0] = 1.0;
     }
     
-    // Line search with log-scaled alphas
-    // Standard line search: start aggressive (alpha=1.0), back off if needed
-    for (int i = num_line_search_steps_ - 1; i >= 0; --i) {
-        double alpha = alphas[i];
-        // Forward pass with current alpha
-        std::vector<Eigen::VectorXd> x_new(N_ + 1);
-        std::vector<Eigen::VectorXd> u_new(N_);
-        
-        x_new[0] = x0;
-
+    // Line search with log-scaled alphas, largest step first; the FIRST candidate (in that
+    // order) whose cost beats the baseline is accepted. Candidates are independent rollouts, so
+    // they are evaluated in batches of numThreads() in parallel and then scanned in order: the
+    // accepted candidate is exactly the one the sequential search would pick, and no batch past
+    // it is evaluated (docs/work-log.md Phase 35, Phase B). With one thread, batch size 1 = the
+    // original sequential loop.
+    struct Candidate {
+        std::vector<Eigen::VectorXd> x, u;
+        double cost = 0.0;
+        bool ok = false;
+    };
+    auto evaluate = [&](double alpha, Candidate& c) {
+        c.x.assign(N_ + 1, Eigen::VectorXd());
+        c.u.assign(N_, Eigen::VectorXd());
+        c.x[0] = x0;
+        c.ok = false;
         robot_.beginRollout();  // fresh, consistent seed from the live state for this candidate
-        bool rollout_success = true;
         for (int t = 0; t < N_; ++t) {
             // Control law: u = ubar + alpha * k + K * (x - xbar)
-            Eigen::VectorXd dx = x_new[t] - xbar_[t];
-            u_new[t] = ubar_[t] + alpha * kff_[t] + K_[t] * dx;
-            
-            // Rollout one step
+            Eigen::VectorXd dx = c.x[t] - xbar_[t];
+            c.u[t] = ubar_[t] + alpha * kff_[t] + K_[t] * dx;
+            c.x[t + 1].resize(robot_.nx());
             try {
-                robot_.rolloutOneStep(x_new[t], u_new[t], x_new[t + 1]);
-            } catch (const std::exception& e) {
-                rollout_success = false;
-                break;
+                robot_.rolloutOneStep(c.x[t], c.u[t], c.x[t + 1]);
+            } catch (const std::exception&) {
+                return;  // rollout failed: candidate rejected
             }
         }
-        
-        if (!rollout_success) continue;
+        c.cost = computeTotalCost(c.x, c.u, x_ref, u_ref);
+        c.ok = true;
+    };
 
-        // Compute cost of new trajectory
-        double cost = computeTotalCost(x_new, u_new, x_ref, u_ref);
-        // Accept if cost decreased (simple sufficient decrease condition)
-        if (cost < baseline_cost - line_search_tolerance_) {
-            xbar_ = x_new;
-            ubar_ = u_new;
-            new_cost = cost;
-            return true;
+    const int batch = std::max(1, numThreads());
+    std::vector<Candidate> cands(batch);
+    for (int hi = num_line_search_steps_ - 1; hi >= 0; hi -= batch) {
+        const int n = std::min(batch, hi + 1);  // candidates alphas[hi], alphas[hi-1], ...
+        parallelFor(0, n, [&](int j, int) { evaluate(alphas[hi - j], cands[j]); });
+        for (int j = 0; j < n; ++j) {
+            // Accept if cost decreased (simple sufficient decrease condition)
+            if (cands[j].ok && cands[j].cost < baseline_cost - line_search_tolerance_) {
+                xbar_ = std::move(cands[j].x);
+                ubar_ = std::move(cands[j].u);
+                new_cost = cands[j].cost;
+                return true;
+            }
         }
     }
     

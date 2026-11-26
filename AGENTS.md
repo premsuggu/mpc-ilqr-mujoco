@@ -102,9 +102,9 @@ Profiling build (near-zero overhead when off, so leave off unless timing somethi
 cmake -B build -DENABLE_PROFILING=ON
 ```
 
-There is no test suite in CI. Validation is (a) the unit/integration tests under `tests/ilqr/` (`test_linearize_fd`, `test_upright_gradient`, `test_cost_gradient_consistency`, `test_mpc_step`, `test_actuator_control_reference`; build them and run each from the repo root; plus `python tests/tools/test_evaluate_run.py` for the run evaluator), and (b) the **real-gravity regression suite**, which runs standing 5 s/10 s, T-pose and 0.3 m/s X/Y pushes and judges each run with `tests/tools/evaluate_run.py` (tilt, height, drift, foot slip/lift — the solver's own success flag stays true for a fallen robot):
+There is no test suite in CI. Validation is (a) the unit/integration tests under `tests/ilqr/` (`test_linearize_fd`, `test_upright_gradient`, `test_cost_gradient_consistency`, `test_mpc_step`, `test_actuator_control_reference`, `test_parallel_solver`; build them and run each from the repo root; plus `python tests/tools/test_evaluate_run.py` for the run evaluator, and `bash tests/regression/parallel/check_bit_identical.sh` after touching anything the solver threads run — it checks 1 vs N threads give byte-identical runs), and (b) the **real-gravity regression suite**, which runs standing 5 s/10 s, T-pose and 0.3 m/s X/Y pushes and judges each run with `tests/tools/evaluate_run.py` (tilt, height, drift, foot slip/lift — the solver's own success flag stays true for a fallen robot):
 ```bash
-bash tests/regression/realg/run_suite.sh build   # ~20-25 min, needs 5 cores; exit 0 = all pass
+bash tests/regression/realg/run_suite.sh build   # ~10 min (multithreaded solver); exit 0 = all pass
 ```
 The first unit test, added in the session documented at `docs/work-log.md` Phase 15:
 ```bash
