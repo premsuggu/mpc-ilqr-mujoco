@@ -1,6 +1,6 @@
 # H1 on LINE feet (scene_linefeet.xml), real gravity, dt 0.01: walk_v010 (docs/work-log.md Phases 33-34).
 # Reference made by tests/tools/make_gait_ref.py. Evaluate with:
-#   python tests/tools/evaluate_run.py tests/investigation/walking/config_h1_linefeet_walk_v010.yaml --gait --walk
+#   python tests/tools/evaluate_run.py tests/investigation/walking/config_h1_linefeet_walk_v010.yaml --gait --walk --contact
 robot:
   name: h1
   model_path: "robots/h1_description/mjcf/scene_linefeet.xml"
@@ -46,7 +46,7 @@ mpc:
     W_pelvis_feet: 0.0
     W_foot_anchor: 1.0e4
     W_gait: 1e4
-    W_gait_xy: 3e3
+    W_gait_xy: 3e4   # Phase 35 A: 3e3 -> 3e4 (feet land on the reference foothold; slip 18 -> 3 mm)
     gait_step_height: 0.05
     balance_support: stance
     W_walk: 0.0

@@ -1,6 +1,6 @@
 # H1 on LINE feet (scene_linefeet.xml), real gravity, dt 0.01: stepping_inplace (docs/work-log.md Phases 33-34).
 # Reference made by tests/tools/make_gait_ref.py. Evaluate with:
-#   python tests/tools/evaluate_run.py tests/investigation/walking/config_h1_linefeet_stepping_inplace.yaml --gait --static
+#   python tests/tools/evaluate_run.py tests/investigation/walking/config_h1_linefeet_stepping_inplace.yaml --gait --static --contact
 robot:
   name: h1
   model_path: "robots/h1_description/mjcf/scene_linefeet.xml"
@@ -46,7 +46,7 @@ mpc:
     W_pelvis_feet: 0.0
     W_foot_anchor: 1.0e4
     W_gait: 1e4
-    W_gait_xy: 0.0
+    W_gait_xy: 1e4   # Phase 35 A: 0 -> 1e4 (needs the lambda reset; wander 11 cm -> 2 cm; 3e4 too stiff here)
     gait_step_height: 0.05
     balance_support: stance
     W_walk: 0.0

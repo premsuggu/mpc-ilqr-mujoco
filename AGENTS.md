@@ -69,7 +69,7 @@ A C++ humanoid-robot Model Predictive Control (MPC) stack built on **MuJoCo** ph
 1. **iLQR pipeline** (`humanoid_mpc` executable) — the actively-developed, primary pipeline. Iterative LQR with MuJoCo finite-difference linearization (`mjd_transitionFD`), a residual/robust-norm cost model, and symbolic (Pinocchio + CasADi) cost derivatives. This is what almost all recent work targets.
 2. **NLP pipeline** (`nlp_mpc` executable) — direct trajectory optimization via IPOPT/CasADi. Built early on, structurally clean, but essentially frozen — it has not received the tuning/feature work the iLQR side has. Treat it as a separate, lower-priority codebase unless asked to work on it specifically.
 
-Validated capability today: **stable standing** and **simple upper-body motions** on Unitree H1 (primary) and Unitree G1 (validated for standing). **Walking is unsolved** — the controller optimizes then diverges; this is the project's main open problem. DeepMind's `dm_control` humanoid model is wired up but not yet stably tuned.
+Validated capability today: **stable standing**, **T-pose** and **0.3 m/s push recovery** at real gravity (dt 0.01) on Unitree H1 (primary), standing on Unitree G1, and **slow walking on H1** (0.10 / 0.15 m/s for 20 s, on the line-foot model `scene_linefeet.xml` with a generated reference; see `docs/walking.md`). Walking is not yet realistic: hard landings, low speed, a perfect plant model, and ~1.5 s of computation per 10 ms step. DeepMind's `dm_control` humanoid model is wired up but not yet stably tuned.
 
 Read `docs/Report - Telekinesis.md` for the full mathematical write-up (finite-horizon iLQR derivation, cost/norm framework, architecture diagram, results, limitations) and `docs/work-log.md` for a chronological account of how the project got here. **Both files live under `docs/`, which is gitignored in this repo** — they exist locally but are not tracked/committed; don't assume they're on the remote unless someone force-adds them.
 
@@ -189,4 +189,4 @@ The README is generally accurate and detailed, but treat these specific claims w
 | Add a new robot | `robots/<name>/`, a new `config_<name>.yaml`, reference CSVs under `data/<name>/`, `get_contacts.py` to generate a contact schedule |
 | Understand the math / project history / current status | `docs/Report - Telekinesis.md`, `docs/work-log.md` |
 | Change the NLP pipeline | `include/nlp/`, `src/nlp/`, `main/main_nlp.cpp` — but confirm scope with the user first, since it's not the actively-maintained pipeline |
-| Debug walking divergence | QACC diagnostics (README §4.1), `docs/Report - Telekinesis.md` §7.3/§8, contact-schedule CSVs in `data/*/` |
+| Run / judge / debug walking | `docs/walking.md` (pipeline, configs, evaluator checks, `cost_breakdown_horizon.csv`), QACC diagnostics (README §4.1), contact-schedule CSVs in `data/*/` |

@@ -1,0 +1,124 @@
+# H1 on LINE feet (scene_linefeet.xml), real gravity, dt 0.01: walk_v015 (docs/work-log.md Phases 33-35).
+# Reference made by tests/tools/make_gait_ref.py. Evaluate with:
+#   python tests/tools/evaluate_run.py tests/investigation/walking/config_h1_linefeet_walk_v015.yaml --gait --walk --contact
+robot:
+  name: h1
+  model_path: "robots/h1_description/mjcf/scene_linefeet.xml"
+  urdf_path: "robots/h1_description/urdf/h1.urdf"
+
+  ee_feet:
+    right_feet_ee: "right_ankle_link"
+    left_feet_ee: "left_ankle_link"
+  pelvis_body_name: "pelvis"
+  torso_body_name: "torso_link"
+  waist_lower_body_name: "torso_link"
+
+reference_trajectory:
+  q_ref: "data/h1/stepping/q_walk_v015.csv"
+  v_ref: "data/h1/stepping/v_walk_v015.csv"
+  contact_schedule: "data/h1/stepping/contact_walk_v015.csv"
+
+mpc:
+  # Real-gravity canonical settings (docs/work-log.md Phases 31-32): validated at dt 0.01 for
+  # standing (5/10 s), T-pose and 0.3 m/s pushes; see tests/regression/realg/. ~1.3 s per step.
+  horizon: 50          # 0.5 s, as in Zhang et al. 2025 (MuJoCo iLQR on H1)
+  dt: 0.01
+  physics_dt: 0.01
+  gravity: [0.0, 0.0, -9.81]
+  sim_steps: 1000
+  contact_impratio: 100.0
+
+  cost_weights:
+    posture:
+      weight: 50.0
+      terminal_weight: 100.0
+
+    control:
+      R_control: 1.0e-4   # 0.01 biased the posture toward low torques (backward lean, Phase 32)
+
+    W_height: 100.0
+    W_vel: 0.0
+    W_joint_vel: 0.1
+    W_upright: 400.0
+    w_balance: 3000.0
+    balance_time_constant: 0.2
+    balance_target: reference   # reference CoM offset from its stance feet (Phase 32)
+    W_pelvis_feet: 0.0
+    W_foot_anchor: 1.0e4
+    W_gait: 1e4
+    W_gait_xy: 3e4   # Phase 35 A: 3e3 -> 3e4 (feet land on the reference foothold; slip 18 -> 3 mm)
+    gait_step_height: 0.05
+    balance_support: stance
+    W_walk: 0.0
+    speed_goal: 0.0
+
+  norm_types:
+    posture:
+      type: 0
+      p: 0.0
+      q: 1.0
+    height:
+      type: 0
+      p: 0.0
+      q: 1.0
+    balance:
+      type: 0
+      p: 0.0
+      q: 1.0
+    pelvis_feet:
+      type: 8
+      p: 0.05
+      q: 1.0
+    upright:
+      type: 0
+      p: 0.0
+      q: 1.0
+    velocity:
+      type: 0
+      p: 0.0
+      q: 1.0
+    joint_vel:
+      type: 0
+      p: 0.0
+      q: 1.0
+    control:
+      type: 0
+      p: 0.0
+      q: 1.0
+    walk:
+      type: 7
+      p: 0.5
+      q: 3.0
+
+  ilqr_settings:
+    initial_regularization: 1.0e-3
+    max_iterations: 20
+    tolerance: 1.0e-4
+    reg_min: 1.0e-4
+    reg_max: 1.0e6
+    reg_increase_factor: 10.0
+    reg_decrease_factor: 10.0
+    trust_region_good: 0.5
+    trust_region_poor: 0.25
+    num_line_search_steps: 19
+    min_linesearch_step: 1.0e-6   # 1e-3 floor caused the dt 0.01 stall (Phase 31)
+    line_search_tolerance: 1.0e-6
+    quu_regularization: 1.0e-2
+    convergence_threshold: 1.0e-8
+    fd_tolerance: 1.0e-6
+    fd_mode: 0
+    debug_qacc_enable: false
+    debug_qacc_threshold: 1.0e4
+    debug_qacc_max_logs: 20
+
+paths:
+  logs_dir: "logs"
+  results_dir: "results"
+
+logging:
+  verbose: true
+  save_trajectories: true
+  results_path: "tests/investigation/walking/results_linefeet_walk_v015"
+
+visualization:
+  enable_rerun: False

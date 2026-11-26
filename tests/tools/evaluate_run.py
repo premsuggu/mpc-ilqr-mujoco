@@ -13,6 +13,9 @@ task", rather than the solver's own success flag (which stays true even for a fa
   foot lift    max rise of a foot above its height at stance onset, while in stance
   progress     [--walk] final base x within max(--max-progress-err, 20%) of the reference's
                final base x (the robot actually travels with the reference)
+  contact slip [--contact] max horizontal travel of a foot collision geom while MuJoCo reports
+               it in contact (true slip: foot roll / toe-off excluded, landing slides included)
+  touchdown    [--contact] max horizontal speed of a foot collision geom entering contact
   swing apex   [--gait] every completed swing phase lifts its foot by >= --min-apex-frac x
                cost_weights.gait_step_height above its lift-off height (stepping actually happens)
 
@@ -20,6 +23,7 @@ Usage (run from the repo root, humanoid-mpc conda env active):
     python tests/tools/evaluate_run.py <config.yaml> [--log run_log.txt] [--static]
         [--max-tilt 5] [--max-height-err 0.03] [--max-drift 0.05]
         [--max-slip 0.01] [--max-lift 0.01] [--slip-offset X Y Z]
+        [--contact [--max-contact-slip 0.01] [--max-touchdown-speed 0.5]]
         [--gait [--min-apex-frac 0.5]] [--walk]
 
 Exit code 0 = all checks pass, 1 = at least one failed, 2 = could not evaluate.
@@ -100,6 +104,49 @@ def swing_apexes(model, q, feet, contacts):
     return out
 
 
+def contact_geom_metrics(model, q, feet, dt, pen_tol=1e-4):
+    """Ground-truth foot slip from MuJoCo's own contacts (docs/work-log.md Phase 35).
+
+    For every colliding geom of the foot bodies, per continuous interval in which MuJoCo reports
+    it in contact (penetration dist < pen_tol): the max horizontal travel of the geom centre from
+    its position at contact onset ("contact slip"). Also the horizontal speed of the geom over the
+    frame leading into each contact onset ("touchdown speed"). Unlike foot_metrics(), foot roll and
+    toe-off (a geom lifting while the schedule still says stance) do not count as slip, and a foot
+    sliding as it lands does. Returns (slip, touchdown_speed, (body, t_onset) of the worst slip)."""
+    data = mujoco.MjData(model)
+    bodies = {model.body(name).id for name in feet}
+    geoms = [g for g in range(model.ngeom) if model.geom_bodyid[g] in bodies
+             and (model.geom_contype[g] or model.geom_conaffinity[g])]
+    pos = np.zeros((len(q), len(geoms), 3))
+    on = np.zeros((len(q), len(geoms)), dtype=bool)
+    col = {g: j for j, g in enumerate(geoms)}
+    for k, qk in enumerate(q):
+        data.qpos[:] = qk
+        mujoco.mj_forward(model, data)
+        pos[k] = data.geom_xpos[geoms]
+        for c in data.contact[:data.ncon]:
+            if c.dist < pen_tol:
+                for g in (c.geom1, c.geom2):
+                    if g in col:
+                        on[k, col[g]] = True
+    slip, speed, where = 0.0, 0.0, None
+    for j, g in enumerate(geoms):
+        k = 0
+        while k < len(q):
+            if not on[k, j]:
+                k += 1
+                continue
+            s = k
+            while k < len(q) and on[k, j]:
+                k += 1
+            d = float(np.linalg.norm(pos[s:k, j, :2] - pos[s, j, :2], axis=1).max())
+            if d > slip:
+                slip, where = d, (model.body(model.geom_bodyid[g]).name, s * dt)
+            if s > 0:
+                speed = max(speed, float(np.linalg.norm(pos[s, j, :2] - pos[s - 1, j, :2])) / dt)
+    return slip, speed, where
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("config")
@@ -113,6 +160,11 @@ def main():
     ap.add_argument("--slip-offset", type=float, nargs=3, metavar=("X", "Y", "Z"),
                     help="measure slip/lift at this foot-frame point instead of the body origin "
                          "(line feet: 0 0 -0.05, the sphere-centre line)")
+    ap.add_argument("--contact", action="store_true",
+                    help="also check slip of the foot collision geoms while MuJoCo reports them in "
+                         "contact, and their touchdown speed (true slip; insensitive to foot roll)")
+    ap.add_argument("--max-contact-slip", type=float, default=0.01)
+    ap.add_argument("--max-touchdown-speed", type=float, default=0.5, help="m/s, horizontal")
     ap.add_argument("--gait", action="store_true", help="stepping task: also check swing apexes")
     ap.add_argument("--min-apex-frac", type=float, default=0.5)
     ap.add_argument("--walk", action="store_true", help="walking task: check forward progress")
@@ -165,6 +217,14 @@ def main():
         detail = (f"{len(sw)} swings, min apex {min(a[3] for a in sw):.4f} m (>= {need:.3f})"
                   if sw else "no completed swing phase")
         checks.append(("swing apex", bool(sw) and not low, detail))
+    if args.contact:
+        dt = float(cfg["mpc"].get("dt", 0.01))
+        cslip, tds, where = contact_geom_metrics(model, q, feet, dt)
+        at = f" ({where[0]} contact at {where[1]:.2f} s)" if where else ""
+        checks.append(("contact slip", cslip <= args.max_contact_slip,
+                       f"max {cslip:.4f} m (<= {args.max_contact_slip}){at}"))
+        checks.append(("touchdown", tds <= args.max_touchdown_speed,
+                       f"max horizontal speed {tds:.2f} m/s (<= {args.max_touchdown_speed})"))
     if args.walk:
         ref_x = ref[min(len(q), len(ref)) - 1, 0]
         tol = max(args.max_progress_err, 0.2 * abs(ref_x - ref[0, 0]))
