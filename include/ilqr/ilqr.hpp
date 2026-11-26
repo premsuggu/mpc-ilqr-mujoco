@@ -225,9 +225,6 @@ private:
         bool swing_l = false, swing_r = false;
         double gait_h_l = 0.0, gait_h_r = 0.0;
         Eigen::Vector2d gait_xy_l = Eigen::Vector2d::Zero(), gait_xy_r = Eigen::Vector2d::Zero();
-        // Soft landing (Phase 35): reference foot xy velocity and the weight scale (0..1) at this node
-        Eigen::Vector2d gait_v_l = Eigen::Vector2d::Zero(), gait_v_r = Eigen::Vector2d::Zero();
-        double gait_vw_l = 0.0, gait_vw_r = 0.0;
     };
     std::vector<SupportAnchor> support_anchor_;  // size N_+1, refreshed once per iteration
     Eigen::Vector2d balance_foot_offset_ = Eigen::Vector2d::Zero();  // foot-frame sole-center offset
@@ -239,8 +236,7 @@ private:
     bool balance_target_reference_ = false;
     bool balance_all_feet_ = false;
     // Gait (swing-foot height) cost, Phase 33
-    // s_out (optional): swing phase s in (0, 1) at t_abs, as used for the sin profile
-    double gaitTargetHeight(int ee, int t_abs, bool& swing, double* s_out = nullptr) const;
+    double gaitTargetHeight(int ee, int t_abs, bool& swing) const;
     double refFootZ(int ee, int t_abs) const;
     double gaitCostAt(const Eigen::VectorXd& x, int t) const;
     void addGaitCostDerivatives(int t);

@@ -31,8 +31,6 @@ struct CostWeights {
     double gait_step_height = 0.05;
     // Swing-foot horizontal tracking of the reference foot xy (foot placement); 0 = off.
     double W_gait_xy = 0.0;
-    double W_gait_vel = 0.0;       // soft landing: swing-foot xy velocity near touchdown (Phase 35)
-    double gait_vel_window = 0.3;  // last fraction of each swing where W_gait_vel acts
     // Balance support (YAML `balance_support`): "stance" (default: target on the stance feet
     // only) or "all_feet" (MJPC legged gaits: target = midpoint of both feet at every node).
     std::string balance_support = "stance";

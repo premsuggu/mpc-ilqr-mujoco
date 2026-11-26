@@ -445,8 +445,7 @@ int main() {
                       u_ref, h_ref, {});
         robot.setGaitXYWeight(0.0);
 
-        // (b2) soft landing (Phase 35). First the numeric foot velocity itself: computeEEVel must
-        // be d/dt of computeEEPos along the state's own velocity (MuJoCo convention: free-joint
+        // (b2) Phase 35: the numeric foot velocity computeEEVel must be d/dt of computeEEPos along the state's own velocity (MuJoCo convention: free-joint
         // linear velocity in the world frame, angular in the body frame), checked by integrating
         // qpos with mj_integratePos over a tiny step.
         {
@@ -469,14 +468,6 @@ int main() {
             std::cout << "  computeEEVel vs d/dt computeEEPos: worst rel err " << worst << std::endl;
             expectTrue(vel_ok, "computeEEVel = time derivative of computeEEPos (foot body origin)");
         }
-        // Then value/gradient consistency with the velocity term active at every swing node
-        // (window 1.0 -> ramp s in (0, 1)); the symbolic foot velocity is dp/dq * qdot(q, v).
-        robot.setGaitVelWeight(400.0);
-        robot.setGaitVelWindow(1.0);
-        checkScenario("swing-foot height + soft-landing velocity (gait)", solver, N, nq, nx, nu, xs, us,
-                      x_ref, u_ref, h_ref, {});
-        robot.setGaitVelWeight(0.0);
-        robot.setGaitVelWindow(0.3);
 
         // (c) all-feet balance support: target = midpoint of both feet even with the left
         // foot in swing (stance-only support would target the right foot alone)

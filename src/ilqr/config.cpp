@@ -99,11 +99,6 @@ Config loadConfigFromFile(const std::string& filepath) {
         config.mpc.costs.W_gait = costs_node["W_gait"].as<double>(0.0);
         config.mpc.costs.gait_step_height = costs_node["gait_step_height"].as<double>(0.05);
         config.mpc.costs.W_gait_xy = costs_node["W_gait_xy"].as<double>(0.0);
-        config.mpc.costs.W_gait_vel = costs_node["W_gait_vel"].as<double>(0.0);
-        config.mpc.costs.gait_vel_window = costs_node["gait_vel_window"].as<double>(0.3);
-        if (config.mpc.costs.gait_vel_window <= 0.0 || config.mpc.costs.gait_vel_window > 1.0) {
-            throw std::runtime_error("cost_weights.gait_vel_window must be in (0, 1]");
-        }
         config.mpc.costs.balance_support = costs_node["balance_support"].as<std::string>("stance");
         if (config.mpc.costs.balance_support != "stance" && config.mpc.costs.balance_support != "all_feet") {
             throw std::runtime_error("cost_weights.balance_support must be \"stance\" or \"all_feet\"");

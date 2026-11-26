@@ -196,8 +196,6 @@ void setupSimulation(RobotUtils& robot, Config& config) {
     robot.setGaitWeight(config.mpc.costs.W_gait);
     robot.setGaitStepHeight(config.mpc.costs.gait_step_height);
     robot.setGaitXYWeight(config.mpc.costs.W_gait_xy);
-    robot.setGaitVelWeight(config.mpc.costs.W_gait_vel);
-    robot.setGaitVelWindow(config.mpc.costs.gait_vel_window);
     robot.setWalkWeight(config.mpc.costs.W_walk);
     robot.setSpeedGoal(config.mpc.costs.speed_goal);
     robot.setJointVelWeight(config.mpc.costs.W_joint_vel);

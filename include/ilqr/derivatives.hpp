@@ -186,11 +186,6 @@ public:
     /// Swing-foot horizontal tracking w * rho(p_foot_xy(x) - target), rho = "gait" norm.
     Eigen::VectorXd FootXYGrad(const Eigen::VectorXd& x, int ee, const Eigen::Vector2d& target, double w);
     Eigen::MatrixXd FootXYHess(const Eigen::VectorXd& x, int ee, const Eigen::Vector2d& target, double w);
-    /// Soft landing (Phase 35): w * rho(v_foot_xy(x) - target), v_foot = world-frame velocity of the
-    /// foot body origin = dp/dq * qdot(q, v) with MuJoCo's velocity convention (free-joint linear
-    /// velocity in the world frame, angular in the body frame); rho = "gait" norm.
-    Eigen::VectorXd FootVelGrad(const Eigen::VectorXd& x, int ee, const Eigen::Vector2d& target, double w);
-    Eigen::MatrixXd FootVelHess(const Eigen::VectorXd& x, int ee, const Eigen::Vector2d& target, double w);
 
     /**
      * @brief Set body names for the Walk cost (4 forward-dir bodies + waist_lower for com_vel).
@@ -264,8 +259,6 @@ private:
     bool foot_height_functions_built_ = false;
     ::casadi::Function foot_xy_grad_fn_[2];
     ::casadi::Function foot_xy_hess_fn_[2];
-    ::casadi::Function foot_vel_grad_fn_[2];
-    ::casadi::Function foot_vel_hess_fn_[2];
 
     // Walk cost functions (forward velocity toward speed_goal)
     ::casadi::Function walk_grad_fn_;

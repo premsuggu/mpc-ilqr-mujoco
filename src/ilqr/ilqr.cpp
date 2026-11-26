@@ -610,8 +610,7 @@ void iLQR::updateSupportAnchors() {
                 // position for this iteration, and the gait height target for this node.
                 if (balance_all_feet_) (ee == 0 ? a.foot_l : a.foot_r) = footSupportPoint(xbar_[t], ee);
                 bool swing = false;
-                double s = 0.0;
-                const double h = gaitTargetHeight(ee, t0_global_ + t, swing, &s);
+                const double h = gaitTargetHeight(ee, t0_global_ + t, swing);
                 (ee == 0 ? a.swing_l : a.swing_r) = swing;
                 (ee == 0 ? a.gait_h_l : a.gait_h_r) = h;
                 // Foot placement: the reference foot's xy at this step (its swing path)
@@ -619,16 +618,6 @@ void iLQR::updateSupportAnchors() {
                 if (n_ref > 0) {
                     (ee == 0 ? a.gait_xy_l : a.gait_xy_r) =
                         robot_.ee_pos_ref_full_[std::clamp(t0_global_ + t, 0, n_ref - 1)][ee].head<2>();
-                }
-                // Soft landing: over the last `window` of the swing, the foot's xy velocity tracks
-                // the reference foot velocity (zero at a min-jerk touchdown), weight ramping
-                // linearly from 0 at the window start to 1 at touchdown.
-                const int n_vref = (int)robot_.ee_vel_ref_full_.size();
-                if (swing && robot_.getGaitVelWeight() > 0.0 && n_vref > 0) {
-                    const double win = robot_.getGaitVelWindow();
-                    (ee == 0 ? a.gait_vw_l : a.gait_vw_r) = std::clamp((s - (1.0 - win)) / win, 0.0, 1.0);
-                    (ee == 0 ? a.gait_v_l : a.gait_v_r) =
-                        robot_.ee_vel_ref_full_[std::clamp(t0_global_ + t, 0, n_vref - 1)][ee].head<2>();
                 }
             }
             if (stance) {
@@ -706,7 +695,7 @@ double iLQR::refFootZ(int ee, int t_abs) const {
     return n_ref > 0 ? robot_.ee_pos_ref_full_[std::clamp(t_abs, 0, n_ref - 1)][ee](2) : 0.0;
 }
 
-double iLQR::gaitTargetHeight(int ee, int t_abs, bool& swing, double* s_out) const {
+double iLQR::gaitTargetHeight(int ee, int t_abs, bool& swing) const {
     swing = false;
     if (robot_.getGaitWeight() <= 0.0 || robot_.isStance(ee, t_abs)) return 0.0;
     int start = t_abs, end = t_abs;
@@ -715,7 +704,6 @@ double iLQR::gaitTargetHeight(int ee, int t_abs, bool& swing, double* s_out) con
     const int len = end - start + 1;
     const double s = double(t_abs - start + 1) / double(len + 1);
     swing = true;
-    if (s_out) *s_out = s;
     // Base height = the reference foot height at the last STANCE step before this swing (not at
     // t_abs: a reference that already contains a swing lift would otherwise double the bump).
     return refFootZ(ee, start - 1) + robot_.getGaitStepHeight() * std::sin(M_PI * s);
@@ -738,11 +726,6 @@ double iLQR::gaitCostAt(const Eigen::VectorXd& x, int t) const {
             Eigen::VectorXd rxy = p.head<2>() - (ee == 0 ? a.gait_xy_l : a.gait_xy_r);
             c += w_xy * ilqr::applyNorm(rxy, norm);
         }
-        const double w_v = robot_.getGaitVelWeight() * (ee == 0 ? a.gait_vw_l : a.gait_vw_r);
-        if (w_v > 0.0) {
-            Eigen::VectorXd rv = robot_.computeEEVel(x, ee).head<2>() - (ee == 0 ? a.gait_v_l : a.gait_v_r);
-            c += w_v * ilqr::applyNorm(rv, norm);
-        }
     }
     return c;
 }
@@ -761,12 +744,6 @@ void iLQR::addGaitCostDerivatives(int t) {
             const Eigen::Vector2d& g = (ee == 0) ? a.gait_xy_l : a.gait_xy_r;
             lx_[t]  += derivatives_.FootXYGrad(xbar_[t], ee, g, w_xy);
             lxx_[t] += derivatives_.FootXYHess(xbar_[t], ee, g, w_xy);
-        }
-        const double w_v = robot_.getGaitVelWeight() * (ee == 0 ? a.gait_vw_l : a.gait_vw_r);
-        if (w_v > 0.0) {
-            const Eigen::Vector2d& vt = (ee == 0) ? a.gait_v_l : a.gait_v_r;
-            lx_[t]  += derivatives_.FootVelGrad(xbar_[t], ee, vt, w_v);
-            lxx_[t] += derivatives_.FootVelHess(xbar_[t], ee, vt, w_v);
         }
     }
 }
