@@ -1067,17 +1067,20 @@ Eigen::Vector3d RobotUtils::computeEEVel(const Eigen::VectorXd& x, int ee_idx) c
         return Eigen::Vector3d::Zero();
     }
     
-    // Set state and compute velocities
-    const_cast<RobotUtils*>(this)->unpackStateToData(x, scratch());
-    mj_kinematics(model_, scratch());
-    
-    // Get body linear velocity (cvel stores 6D: angular + linear)
-    int body_id = ee_site_ids_[ee_idx];
-    return Eigen::Vector3d(
-        scratch()->cvel[6*body_id + 3],  // Linear x
-        scratch()->cvel[6*body_id + 4],  // Linear y
-        scratch()->cvel[6*body_id + 5]   // Linear z
-    );
+    // World-frame linear velocity of the foot body ORIGIN (d/dt of computeEEPos): body Jacobian
+    // times qvel, the same quantity as the reference ee_vel_ref_full_. (Before Phase 35 this read
+    // cvel after mj_kinematics only, where cvel is not yet computed, and cvel is expressed at the
+    // subtree centre of mass anyway; nothing called it.)
+    mjData* d = scratch();
+    const_cast<RobotUtils*>(this)->unpackStateToData(x, d);
+    mj_kinematics(model_, d);
+    mj_comPos(model_, d);
+    const int body_id = ee_site_ids_[ee_idx];
+    thread_local std::vector<mjtNum> jacp;
+    jacp.assign(3 * model_->nv, 0.0);
+    mj_jacBody(model_, d, jacp.data(), nullptr, body_id);
+    Eigen::Map<const Eigen::Matrix<mjtNum, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>> J(jacp.data(), 3, model_->nv);
+    return J * Eigen::Map<const Eigen::VectorXd>(d->qvel, model_->nv);
 }
 
 void RobotUtils::scaleRobotMass(double scale_factor) {

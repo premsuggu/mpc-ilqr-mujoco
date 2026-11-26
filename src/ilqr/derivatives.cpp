@@ -795,6 +795,35 @@ void symDerivatives::buildFootHeightFunctions() {
         casadi::SX hess_xy = casadi::SX::mtimes(casadi::SX::mtimes(J_xy.T(), L_xy), J_xy);
         foot_xy_grad_fn_[ee] = casadi::Function("foot_xy_grad_" + std::to_string(ee), {x_sym_, target, w}, {grad_xy});
         foot_xy_hess_fn_[ee] = casadi::Function("foot_xy_hess_" + std::to_string(ee), {x_sym_, target, w}, {hess_xy});
+
+        // Soft landing (Phase 35): foot body-origin xy velocity v = dp_xy/dq * qdot(q, v).
+        // x_sym_ = [q (Pinocchio quaternion order qx,qy,qz,qw), v (MuJoCo convention)], so qdot is
+        // written out explicitly: base position rate = world-frame linear velocity v[0:3];
+        // quaternion rate = 1/2 q (x) (0, w_body) with w_body = v[3:6]; joint rates = v[6:].
+        const int nq = model_.nq;
+        casadi::SX q_sym = x_sym_(casadi::Slice(0, nq));
+        casadi::SX qdot = casadi::SX::zeros(nq);
+        for (int i = 0; i < 3; ++i) qdot(i) = x_sym_(nq + i);
+        {
+            casadi::SX qx = x_sym_(3), qy = x_sym_(4), qz = x_sym_(5), qw = x_sym_(6);
+            casadi::SX wx = x_sym_(nq + 3), wy = x_sym_(nq + 4), wz = x_sym_(nq + 5);
+            qdot(3) = 0.5 * (qw * wx + qy * wz - qz * wy);
+            qdot(4) = 0.5 * (qw * wy + qz * wx - qx * wz);
+            qdot(5) = 0.5 * (qw * wz + qx * wy - qy * wx);
+            qdot(6) = -0.5 * (qx * wx + qy * wy + qz * wz);
+        }
+        for (int i = 7; i < nq; ++i) qdot(i) = x_sym_(nq + i - 1);
+        casadi::SX p_xy = casadi::SX::vertcat({casadi::SX(p(0)), casadi::SX(p(1))});
+        casadi::SX v_xy = casadi::SX::mtimes(casadi::SX::jacobian(p_xy, q_sym), qdot);
+        casadi::SX vtarget = casadi::SX::sym("v_target_xy", 2);
+        casadi::SX r_v = v_xy - vtarget;
+        casadi::SX grad_v = casadi::SX::gradient(w * ilqr::applyNorm(r_v, norm), x_sym_);
+        casadi::SX J_v = casadi::SX::jacobian(r_v, x_sym_);
+        casadi::SX L_v = casadi::SX::substitute(
+            casadi::SX::jacobian(casadi::SX::gradient(w * ilqr::applyNorm(r2, norm), r2), r2), r2, r_v);
+        casadi::SX hess_v = casadi::SX::mtimes(casadi::SX::mtimes(J_v.T(), L_v), J_v);
+        foot_vel_grad_fn_[ee] = casadi::Function("foot_vel_grad_" + std::to_string(ee), {x_sym_, vtarget, w}, {grad_v});
+        foot_vel_hess_fn_[ee] = casadi::Function("foot_vel_hess_" + std::to_string(ee), {x_sym_, vtarget, w}, {hess_v});
     }
     std::cout << "Built swing-foot height (gait) functions" << std::endl;
 }
@@ -843,6 +872,31 @@ Eigen::MatrixXd symDerivatives::FootXYHess(const Eigen::VectorXd& x, int ee, con
     if (w == 0.0) return Eigen::MatrixXd::Zero(nx_, nx_);
     const Eigen::VectorXd xp = convertMuJoCoToPinocchio(x, model_.nq);
     Eigen::MatrixXd hess = evalDense(foot_xy_hess_fn_[ee], {{xp.data(), (casadi_int)xp.size()}, {target.data(), 2}, {&w, 1}});
+    hess = 0.5 * (hess + hess.transpose());
+    return convertPinocchioHessianToMuJoCo(hess, model_.nq);
+}
+
+Eigen::VectorXd symDerivatives::FootVelGrad(const Eigen::VectorXd& x, int ee, const Eigen::Vector2d& target,
+                                           double w) {
+    if (!foot_height_functions_built_) {
+        buildFootHeightFunctions();
+        foot_height_functions_built_ = true;
+    }
+    if (w == 0.0) return Eigen::VectorXd::Zero(nx_);
+    const Eigen::VectorXd xp = convertMuJoCoToPinocchio(x, model_.nq);
+    const Eigen::VectorXd gradient = evalDenseVec(foot_vel_grad_fn_[ee], {{xp.data(), (casadi_int)xp.size()}, {target.data(), 2}, {&w, 1}});
+    return convertPinocchioGradientToMuJoCo(gradient, model_.nq);
+}
+
+Eigen::MatrixXd symDerivatives::FootVelHess(const Eigen::VectorXd& x, int ee, const Eigen::Vector2d& target,
+                                           double w) {
+    if (!foot_height_functions_built_) {
+        buildFootHeightFunctions();
+        foot_height_functions_built_ = true;
+    }
+    if (w == 0.0) return Eigen::MatrixXd::Zero(nx_, nx_);
+    const Eigen::VectorXd xp = convertMuJoCoToPinocchio(x, model_.nq);
+    Eigen::MatrixXd hess = evalDense(foot_vel_hess_fn_[ee], {{xp.data(), (casadi_int)xp.size()}, {target.data(), 2}, {&w, 1}});
     hess = 0.5 * (hess + hess.transpose());
     return convertPinocchioHessianToMuJoCo(hess, model_.nq);
 }

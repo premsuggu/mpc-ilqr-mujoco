@@ -98,6 +98,12 @@ public:
     double getGaitStepHeight() const { return gait_step_height_; }
     void setGaitXYWeight(double w) { w_gait_xy_ = w; }
     double getGaitXYWeight() const { return w_gait_xy_; }
+    // Soft landing (Phase 35): swing-foot horizontal velocity tracks the reference foot velocity
+    // over the last `window` fraction of each swing, weight ramping 0 -> w at touchdown.
+    void setGaitVelWeight(double w) { w_gait_vel_ = w; }
+    double getGaitVelWeight() const { return w_gait_vel_; }
+    void setGaitVelWindow(double f) { gait_vel_window_ = f; }
+    double getGaitVelWindow() const { return gait_vel_window_; }
     void setWalkWeight(double w)       { w_walk_ = w; }
     double getWalkWeight()       const { return w_walk_; }
     void setSpeedGoal(double sg)       { speed_goal_ = sg; }
@@ -203,6 +209,8 @@ private:
     double w_gait_ = 0.0;                // swing-foot height cost weight (Phase 33)
     double gait_step_height_ = 0.05;     // swing apex height above the reference foot height (m)
     double w_gait_xy_ = 0.0;             // swing-foot xy tracking of the reference (Phase 34)
+    double w_gait_vel_ = 0.0;            // swing-foot xy velocity near touchdown (Phase 35)
+    double gait_vel_window_ = 0.3;       // last fraction of the swing where it acts
     double w_walk_;        // Walk cost weight
     double speed_goal_;    // Target forward speed (m/s)
     std::string left_foot_body_name_;     // MuJoCo body name for left foot

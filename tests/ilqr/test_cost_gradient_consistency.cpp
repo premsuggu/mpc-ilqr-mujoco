@@ -22,6 +22,7 @@
 // Run from the repo root (loads config_h1.yaml, the H1 MJCF and URDF by relative path).
 
 #include "ilqr/ilqr.hpp"
+#include <mujoco/mujoco.h>
 #include "ilqr/config.hpp"
 #include "ilqr/robot_utils.hpp"
 #include <Eigen/Dense>
@@ -443,6 +444,39 @@ int main() {
         checkScenario("swing-foot height + xy placement (gait)", solver, N, nq, nx, nu, xs, us, x_ref,
                       u_ref, h_ref, {});
         robot.setGaitXYWeight(0.0);
+
+        // (b2) soft landing (Phase 35). First the numeric foot velocity itself: computeEEVel must
+        // be d/dt of computeEEPos along the state's own velocity (MuJoCo convention: free-joint
+        // linear velocity in the world frame, angular in the body frame), checked by integrating
+        // qpos with mj_integratePos over a tiny step.
+        {
+            bool vel_ok = true;
+            double worst = 0.0;
+            for (int t : {0, 2}) {
+                for (int ee = 0; ee < 2; ++ee) {
+                    const double h = 1e-7;
+                    std::vector<mjtNum> qp(xs[t].data(), xs[t].data() + nq);
+                    std::vector<mjtNum> qv(xs[t].data() + nq, xs[t].data() + nx);
+                    mj_integratePos(robot.model(), qp.data(), qv.data(), h);
+                    Eigen::VectorXd xh = xs[t];
+                    for (int i = 0; i < nq; ++i) xh(i) = qp[i];
+                    const Eigen::Vector3d fd = (robot.computeEEPos(xh, ee) - robot.computeEEPos(xs[t], ee)) / h;
+                    const double err = (robot.computeEEVel(xs[t], ee) - fd).norm();
+                    worst = std::max(worst, err / std::max(1.0, fd.norm()));
+                    vel_ok = vel_ok && err <= 1e-5 * std::max(1.0, fd.norm());
+                }
+            }
+            std::cout << "  computeEEVel vs d/dt computeEEPos: worst rel err " << worst << std::endl;
+            expectTrue(vel_ok, "computeEEVel = time derivative of computeEEPos (foot body origin)");
+        }
+        // Then value/gradient consistency with the velocity term active at every swing node
+        // (window 1.0 -> ramp s in (0, 1)); the symbolic foot velocity is dp/dq * qdot(q, v).
+        robot.setGaitVelWeight(400.0);
+        robot.setGaitVelWindow(1.0);
+        checkScenario("swing-foot height + soft-landing velocity (gait)", solver, N, nq, nx, nu, xs, us,
+                      x_ref, u_ref, h_ref, {});
+        robot.setGaitVelWeight(0.0);
+        robot.setGaitVelWindow(0.3);
 
         // (c) all-feet balance support: target = midpoint of both feet even with the left
         // foot in swing (stance-only support would target the right foot alone)
