@@ -675,3 +675,37 @@ User approved: line-foot model into `robots/`, generator + data into the repo, t
 **Committed (user-approved):** `data/h1/stepping/{q,v,contact}_{inplace,walk_v010}.csv` (from `make_gait_ref.py`, byte-identical to the tested references), `tests/investigation/walking/config_h1_linefeet_{stepping_inplace,walk_v010}.yaml`. Real-gravity suite re-run on this code: ALL PASS.
 
 **Status:** H1 walks forward at 0.1 m/s for 10 s in simulation (line feet). Not yet robust: sensitive to small changes (0.15 m/s falls at 5.6 s; placement tracking breaks in-place stepping via a hop); slip slightly over the bar. Next: robustness (the hop / local-minimum issue, slip), then longer walks and higher speed.
+
+## Phase 35 — Walking robustness (2026-11-25, agent session)
+
+**Stale `build/` binary found.** `build/humanoid_mpc` dated from 2026-10-09: the Phase 30-34 runs used a separate (scratchpad) build directory, so `build/` never got the new code. A run of `config_h1_linefeet_walk_v010.yaml` at 15:29 with that old binary (no gait / foot-placement / reference-balance code; unknown YAML keys are ignored) overwrote `results_linefeet_walk_v010/` with a bad walk (base x 1.05 m, slip 0.19 m, apex 8 mm), which is what `simulate.py` then showed. `build/` rebuilt from the current tree (all targets) and the committed walk config re-run to restore the result. Lesson: always `cmake --build build` before running from `build/`.
+
+**Slip metric fix for line feet.** `evaluate_run.py` measured stance slip at the ankle body origin, 5 cm above the sphere-centre line; a line foot rolling 10deg moves that point 8.7 mm with no motion at the ground (verified). New `--slip-offset X Y Z` (foot-frame point; line feet: `0 0 -0.05`) measures slip/lift there instead; default unchanged. Test: `tests/tools/test_evaluate_run.py` (whole robot rolled about the left sphere-centre line: origin slip 8.682 mm = 0.05 sin 10deg, line-point slip 0).
+
+**Robustness sweep** (`tests/investigation/walking/robustness/`, gitignored; `mkcfg.py` makes the configs from the committed walk config, `run.sh` runs them detached): 0.15 m/s reference (`make_gait_ref.py --speed 0.15`) base / horizon 70 / `W_foot_anchor` 3e4 / `W_upright` 1000; 0.10 m/s with `W_foot_anchor` 3e4 / horizon 70; 0.10 m/s for 20 s (21 s reference, 2000 steps). Plus a re-run of the committed 0.10 m/s config to restore its results.
+
+**Sweep results (10 s unless noted, line feet, `--gait --walk`):**
+| run | outcome |
+|---|---|
+| committed 0.10 m/s (restore) | bit-identical to Phase 34: x 0.790 / 0.825 m, tilt 4.2deg, only slip fails (14.7 mm origin, 18.4 mm line point) |
+| 0.10 m/s, **20 s** (2000 steps) | **no fall**: x 1.745 / 1.824 m, 31 swings, tilt 4.2deg; slip 14.7 mm |
+| 0.10 m/s `W_foot_anchor` 3e4 | no fall, tilt 2.5deg, slip 7.5 mm (PASS), one low swing (apex 1.2 cm) |
+| 0.10 m/s horizon 70 | falls at 1.9 s |
+| 0.15 m/s base / anchor 3e4 / upright 1000 | fall at 0.82 s / 3.1 s / 4.5 s |
+| **0.15 m/s horizon 70** | **no fall**: x 1.224 / 1.244 m, tilt 2.95deg; slip 3.2 cm, lift 1.5 cm |
+Line-point slip is *larger* than origin slip here, so the slip is real (not foot roll).
+
+**Root cause of the early falls: regularization ratchet stall.** The 0.15 m/s base run falls at 0.82 s — still in the 1 s settle, where the 0.10 and 0.15 references are identical; the committed 0.10 run has bit-identical horizon totals up to step 60 (5350.8) and only escapes at step ~70. New observability: **`cost_breakdown_horizon.csv`** (each term summed over the planned horizon, plus `terminal`; columns add up to `total_cost`; `iLQR::horizonCostBreakdown()`, test in `test_mpc_step` 1b; trajectories bit-identical with it). It showed the plan's **upright** and **posture** terms exploding (upright 655 at 0.5 s, 12 400 at 1.0 s) while the real robot was < 0.5deg from vertical: the plan predicted a fall and was not being improved. Temporary `ILQR_DIAG` prints: `|x_measured - prev_xbar[1]|` = 0 exactly (so warm start / model mismatch is ruled out), and from step ~25 every solve was `iters 1, accepted 1, lambda 1e6`: `reg_lambda_` persists across MPC steps, rises x10 after each accepted step with a poor actual/expected ratio, and was only reset when a solve made *no* progress. Pinned at `reg_max`, each step is microscopic, and the relative-change test (`tolerance` 1e-4) then reports "converged" after one iteration — a stall that looks like convergence. (Also found: `ilqr_settings.initial_regularization` is parsed but never applied; lambda starts at a hard-coded 1e-6.)
+
+**Experiment: reset lambda to `reg_min` at the start of every solve** (temporary env flag `ILQR_RESET_LAMBDA`): the 120-step settle replay keeps the horizon cost at 31-35 through 0.6 s (vs 5350), no predicted fall. Full runs (walks 0.10/0.15, in-place with/without `W_gait_xy`, real-gravity suite) in progress.
+
+**Lambda-reset results (10 s, `ILQR_RESET_LAMBDA=1`, otherwise unchanged configs/code):** real-gravity suite ALL PASS (standing 5/10 s, T-pose, X/Y push; final tilts 0.01-0.27deg). Walking / stepping (line-point slip):
+| run | before (lambda carried over) | with reset |
+|---|---|---|
+| walk 0.10 m/s | x 0.790, tilt 4.2deg, min apex 2.7 cm, slip 18.4 mm | x 0.796, **tilt 2.1deg**, apex 4.6 cm, slip 10.3 mm, height err 3.3 cm |
+| walk 0.15 m/s | **fell 0.82 s** | **no fall**: x 1.207 / 1.244, tilt 1.1deg, apex 4.4 cm, slip 28 mm |
+| in place | (Phase 33) no fall | no fall, tilt 2.4deg, slip 8 mm, lift 11 mm, wander 11 cm |
+| in place + `W_gait_xy` 3e3 | **hop, fell 1.0 s** | **no fall**, tilt 7.6deg max, slip 31 mm |
+Nothing falls any more. Remaining: stance slip at 0.15 m/s and with foot placement. Pending user approval to make the reset permanent (core solver change).
+
+**Made permanent (user-approved "reset on by default"):** new `ilqr_settings.reset_regularization` (default `true`; `Config::...::ILQRSettings`, parsed in `config.cpp`): `iLQR::solve()` sets `reg_lambda_ = reg_min_` at the start of every solve. `initial_regularization` is now actually applied (`main/humanoid_mpc.cpp` -> `MPC::setRegularization`); with the reset on it only matters for `reset_regularization: false`. Temporary `ILQR_DIAG` / `ILQR_RESET_LAMBDA` code removed. Test `test_mpc_step` 4: with reset, a solve inheriting lambda = 1e6 gives bit-identical control to a fresh one; without reset it differs by 34 (check is sensitive); the key defaults to true when omitted. The final build reproduces the env-flag experiment bit-identically (120-step 0.15 m/s replay), so the results above hold for it.

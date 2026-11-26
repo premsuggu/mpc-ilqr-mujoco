@@ -25,6 +25,9 @@ public:
     void setRegularization(double lambda);
     void setMaxIterations(int max_iter) { max_iterations_ = max_iter; }
     void setTolerance(double tol) { tolerance_ = tol; }
+    // See Config::MPCConfig::ILQRSettings::reset_regularization (docs/work-log.md Phase 35)
+    void setResetRegularization(bool reset) { reset_regularization_ = reset; }
+    double regularization() const { return reg_lambda_; }
     
     // Finite difference configuration (DeepMind MJPC compatible)
     void setFiniteDiffParams(double fd_tol, int fd_mode) {
@@ -97,6 +100,13 @@ public:
      */
     const std::map<std::string, double>& costBreakdown() const { return cost_breakdown_; }
 
+    /**
+     * @brief Same terms summed over the running nodes 0..N-1 of the final nominal trajectory,
+     * plus "terminal" (the node-N terms), so the values add up to computeTotalCost(xbar_, ...).
+     * Recomputed at the end of every solve() call.
+     */
+    const std::map<std::string, double>& horizonCostBreakdown() const { return horizon_breakdown_; }
+
     // Reference-aware initialization for better cold start
     void initializeWithReference(const Eigen::VectorXd& x0,
                                 const std::vector<Eigen::VectorXd>& x_ref,
@@ -121,6 +131,7 @@ private:
     double reg_lambda_;
     int max_iterations_;
     double tolerance_;
+    bool reset_regularization_ = true;
     
     // Solver settings (configurable)
     double reg_min_;
@@ -140,7 +151,9 @@ private:
 
     // Per-term scalar cost breakdown for xbar_[0]/ubar_[0], refreshed at the end of solve()
     std::map<std::string, double> cost_breakdown_;
+    std::map<std::string, double> horizon_breakdown_;  // running-node sums + "terminal"
     void computeCostBreakdown();
+    void addNodeCostBreakdown(int t, std::map<std::string, double>& out) const;
 
     // Nominal trajectories
     std::vector<Eigen::VectorXd> xbar_, ubar_;

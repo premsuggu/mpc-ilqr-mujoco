@@ -922,54 +922,52 @@ double iLQR::computeTotalCost(const std::vector<Eigen::VectorXd>& x_traj,
 // Deliberately duplicates (rather than refactors) computeTotalCost()'s t=0 body: that function
 // runs many times per solve() inside the line search hot path and must not change behavior or
 // slow down; this is a separate, one-shot-per-solve() computation purely for observability.
-void iLQR::computeCostBreakdown() {
-    cost_breakdown_.clear();
-    const int t = 0;
+void iLQR::addNodeCostBreakdown(int t, std::map<std::string, double>& out) const {
 
     Eigen::VectorXd x_err = xbar_[t] - x_ref_[t];
-    cost_breakdown_["posture"] = ilqr::PostureCost(x_err, robot_.Q());
+    out["posture"] += ilqr::PostureCost(x_err, robot_.Q());
 
     Eigen::VectorXd u_err = ubar_[t] - u_ref_[t];
     double w_control = robot_.R()(0, 0);
     ilqr::NormParams control_norm = getNormParams(norm_params_, "control");
-    cost_breakdown_["control"] = w_control * ilqr::applyNorm(u_err, control_norm);
+    out["control"] += w_control * ilqr::applyNorm(u_err, control_norm);
 
     if (robot_.getJointVelWeight() > 0.0) {
         Eigen::VectorXd residual = xbar_[t].segment(robot_.nq() + 6, robot_.nv() - 6);
-        cost_breakdown_["joint_vel"] = ilqr::JointVelCost(residual, robot_.getJointVelWeight(),
+        out["joint_vel"] += ilqr::JointVelCost(residual, robot_.getJointVelWeight(),
                                                            getNormParams(norm_params_, "joint_vel"));
     }
 
     if (robot_.getHeightWeight() > 0.0) {
         double residual = xbar_[t](2) - height_ref_[t](2);
-        cost_breakdown_["height"] = ilqr::HeightCost(residual, robot_.getHeightWeight(),
+        out["height"] += ilqr::HeightCost(residual, robot_.getHeightWeight(),
                                                        getNormParams(norm_params_, "height"));
     }
     if (robot_.getVelocityWeight() > 0.0) {
         Eigen::Vector2d residual = xbar_[t].segment(robot_.nq(), 2);
-        cost_breakdown_["velocity"] = ilqr::VelocityCost(residual, robot_.getVelocityWeight(),
+        out["velocity"] += ilqr::VelocityCost(residual, robot_.getVelocityWeight(),
                                                           getNormParams(norm_params_, "velocity"));
     }
     if (robot_.getUprightWeight() > 0.0) {
         Eigen::Vector3d residual = computeTorsoZAxis(xbar_[t]) - Eigen::Vector3d(0, 0, 1);
-        cost_breakdown_["upright"] = ilqr::uprightCost(residual, robot_.getUprightWeight(),
+        out["upright"] += ilqr::uprightCost(residual, robot_.getUprightWeight(),
                                                         getNormParams(norm_params_, "upright"));
     }
     if (robot_.getBalanceWeight() > 0.0) {
-        cost_breakdown_["balance"] = balanceCostAt(xbar_[t], t);
+        out["balance"] += balanceCostAt(xbar_[t], t);
     }
     if (robot_.getFootAnchorWeight() > 0.0) {
-        cost_breakdown_["foot_anchor"] = footAnchorCostAt(xbar_[t], t);
+        out["foot_anchor"] += footAnchorCostAt(xbar_[t], t);
     }
     if (robot_.getGaitWeight() > 0.0) {
-        cost_breakdown_["gait"] = gaitCostAt(xbar_[t], t);
+        out["gait"] += gaitCostAt(xbar_[t], t);
     }
     if (robot_.getPelvisFeetWeight() > 0.0) {
         double z_pelvis = robot_.computeBodyZPos(xbar_[t], robot_.getPelvisBodyName());
         double z_foot_r = robot_.computeBodyZPos(xbar_[t], robot_.getRightFootBodyName());
         double z_foot_l = robot_.computeBodyZPos(xbar_[t], robot_.getLeftFootBodyName());
         double residual = 0.5 * (z_foot_r + z_foot_l) - z_pelvis - 0.2;
-        cost_breakdown_["pelvis_feet"] = ilqr::PelvisFeetCost(residual, robot_.getPelvisFeetWeight(),
+        out["pelvis_feet"] += ilqr::PelvisFeetCost(residual, robot_.getPelvisFeetWeight(),
                                                                getNormParams(norm_params_, "pelvis_feet"));
     }
     if (robot_.getWalkWeight() > 0.0) {
@@ -985,10 +983,25 @@ void iLQR::computeCostBreakdown() {
             Eigen::Vector2d forward = fsum / fnorm;
             Eigen::Vector2d com_vel = xbar_[t].segment(robot_.nq(), 2);
             double residual = S * (com_vel.dot(forward) - robot_.getSpeedGoal());
-            cost_breakdown_["walk"] = ilqr::WalkCost(residual, robot_.getWalkWeight(),
+            out["walk"] += ilqr::WalkCost(residual, robot_.getWalkWeight(),
                                                       getNormParams(norm_params_, "walk"));
         }
     }
+}
+
+void iLQR::computeCostBreakdown() {
+    cost_breakdown_.clear();
+    addNodeCostBreakdown(0, cost_breakdown_);
+
+    // Horizon sums of the same terms over the running nodes 0..N-1, plus "terminal" = the rest of
+    // computeTotalCost() (terminal posture/height/velocity at node N), so the columns add up to
+    // the total the solver optimizes. Shows which term a large horizon cost comes from even when
+    // the applied node looks fine (docs/work-log.md Phase 35).
+    horizon_breakdown_.clear();
+    double running = 0.0;
+    for (int t = 0; t < N_; ++t) addNodeCostBreakdown(t, horizon_breakdown_);
+    for (const auto& kv : horizon_breakdown_) running += kv.second;
+    horizon_breakdown_["terminal"] = computeTotalCost(xbar_, ubar_, x_ref_, u_ref_) - running;
 }
 
 // Multi-iteration solve function (main interface)
@@ -1041,6 +1054,12 @@ bool iLQR::solve(const Eigen::VectorXd& x0,
     // trajectory and fall back to open-loop gravity compensation on every such iteration.
     bool hard_failure = false;
 
+    // Each MPC step starts from a fresh, small regularization (docs/work-log.md Phase 35).
+    // Carried over, lambda rose x10 after every accepted step with a poor actual/expected ratio
+    // and was only reset when a solve made no progress at all, so it ratcheted to reg_max_:
+    // every step became microscopic and the relative-change test below stopped the solve after
+    // one iteration, while the plan drifted into a predicted fall.
+    if (reset_regularization_) reg_lambda_ = reg_min_;
     for (int iter = 0; iter < max_iterations_; ++iter) {
         double previous_cost = current_cost;
         try {

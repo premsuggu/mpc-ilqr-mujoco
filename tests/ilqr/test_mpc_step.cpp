@@ -12,6 +12,7 @@
 #include "ilqr/config.hpp"
 #include "ilqr/mpc.hpp"
 #include "ilqr/robot_utils.hpp"
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -70,6 +71,27 @@ int main() {
     expectTrue(mpc.getTimeIndex() == 1, "t_idx advances to 1 after a successful step");
     expectTrue(u.allFinite(), "applied control is finite");
 
+    // 1b) Horizon cost breakdown (docs/work-log.md Phase 35): its terms add up to the solved total,
+    //     and each running term is at least its node-0 value (sums of non-negative node costs).
+    {
+        const auto& hb = mpc.getHorizonCostBreakdown();
+        const auto& b0 = mpc.getCostBreakdown();
+        double sum = 0.0;
+        for (const auto& kv : hb) sum += kv.second;
+        const double total = mpc.getLastSolveCost();
+        std::cout << "  horizon terms sum " << sum << " vs solved total " << total << std::endl;
+        expectTrue(hb.count("terminal") == 1 && hb.count("posture") == 1,
+                   "horizon breakdown has running and terminal terms");
+        expectTrue(std::abs(sum - total) <= 1e-9 * std::max(1.0, std::abs(total)),
+                   "horizon breakdown terms add up to the solved total cost");
+        bool ge = true;
+        for (const auto& kv : b0) {
+            auto it = hb.find(kv.first);
+            ge = ge && it != hb.end() && it->second >= kv.second - 1e-12;
+        }
+        expectTrue(ge, "every horizon term >= its node-0 value");
+    }
+
     // 2) A failed step (NaN measurement) still advances the clock by one.
     Eigen::VectorXd x_bad = x;
     x_bad(7) = std::numeric_limits<double>::quiet_NaN();
@@ -84,6 +106,47 @@ int main() {
     bool ok_again = mpc.stepOnce(x, u);
     expectTrue(ok_again, "stepOnce succeeds again after a failure");
     expectTrue(mpc.getTimeIndex() == 3, "t_idx advances to 3");
+
+    // 4) Regularization reset (docs/work-log.md Phase 35). A solve that inherits lambda = 1e6 must
+    //    give exactly the same control as one starting fresh when reset_regularization is on (the
+    //    default), and a different one when it is off (so the check is sensitive to lambda).
+    {
+        cfg.mpc.ilqr_settings.reg_max = 1e6;
+        auto solve_with = [&](bool reset, double lambda0, double& lambda_after) {
+            MPC m(robot, N, cfg.mpc.dt, cfg.urdf_path);
+            m.configureNorms(cfg.norm_params);
+            m.setBalanceTimeConstant(cfg.mpc.costs.balance_time_constant);
+            const auto& s = cfg.mpc.ilqr_settings;
+            m.configureSolver(s.reg_min, s.reg_max, s.reg_increase_factor, s.reg_decrease_factor,
+                              s.trust_region_good, s.trust_region_poor, s.num_line_search_steps,
+                              s.min_linesearch_step, s.line_search_tolerance, s.quu_regularization,
+                              s.convergence_threshold);
+            m.setMaxIterations(s.max_iterations);
+            m.setTolerance(s.tolerance);
+            m.setResetRegularization(reset);
+            m.setRegularization(lambda0);
+            robot.setState(robot.x_ref_full_[0]);
+            Eigen::VectorXd xs(robot.nx()), us(robot.nu());
+            robot.getState(xs);
+            m.stepOnce(xs, us);
+            lambda_after = m.getRegularization();
+            return us;
+        };
+        expectTrue(cfg.mpc.ilqr_settings.reset_regularization,
+                   "reset_regularization defaults to true when the YAML omits it");
+        double l_fresh, l_inherit, l_off;
+        Eigen::VectorXd u_fresh = solve_with(true, cfg.mpc.ilqr_settings.reg_min, l_fresh);
+        Eigen::VectorXd u_inherit = solve_with(true, 1e6, l_inherit);
+        Eigen::VectorXd u_off = solve_with(false, 1e6, l_off);
+        std::cout << "  |u_inherit - u_fresh| " << (u_inherit - u_fresh).norm()
+                  << ", |u_off - u_fresh| " << (u_off - u_fresh).norm()
+                  << ", lambda after (fresh/inherit/off) " << l_fresh << " / " << l_inherit
+                  << " / " << l_off << std::endl;
+        expectTrue((u_inherit - u_fresh).norm() == 0.0,
+                   "with reset, an inherited lambda = 1e6 gives the same control as a fresh solve");
+        expectTrue((u_off - u_fresh).norm() > 1e-9,
+                   "without reset, the inherited lambda = 1e6 changes the solve (check is sensitive)");
+    }
 
     if (g_failures > 0) {
         std::cerr << g_failures << " check(s) failed." << std::endl;

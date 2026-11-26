@@ -115,6 +115,7 @@ Config loadConfigFromFile(const std::string& filepath) {
         if (mpc_node["ilqr_settings"]) {
             auto solver_node = mpc_node["ilqr_settings"];
             config.mpc.ilqr_settings.initial_regularization = solver_node["initial_regularization"].as<double>();
+            config.mpc.ilqr_settings.reset_regularization = solver_node["reset_regularization"].as<bool>(true);
             config.mpc.ilqr_settings.max_iterations = solver_node["max_iterations"].as<int>();
             config.mpc.ilqr_settings.tolerance = solver_node["tolerance"].as<double>();
             config.mpc.ilqr_settings.reg_min = solver_node["reg_min"].as<double>();

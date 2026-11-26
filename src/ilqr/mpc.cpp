@@ -317,6 +317,16 @@ void MPC::enableOptimalTrajectoryLogging(const std::string& base_path) {
     } else {
         std::cerr << "Failed to open cost breakdown file: " << cost_filename << std::endl;
     }
+    // Same terms summed over the whole planned horizon (+ terminal); columns add up to total_cost
+    std::string horizon_filename = base_path + "/cost_breakdown_horizon.csv";
+    horizon_breakdown_file_.open(horizon_filename, std::ios::out | std::ios::trunc);
+    if (horizon_breakdown_file_.is_open()) {
+        horizon_breakdown_file_ << "step,time_sec,total_cost,"
+                                << "posture,control,joint_vel,height,velocity,upright,balance,pelvis_feet,walk,foot_anchor,gait,terminal"
+                                << std::endl;
+    } else {
+        std::cerr << "Failed to open horizon cost breakdown file: " << horizon_filename << std::endl;
+    }
 
     // std::cout << "Optimal trajectory logging enabled. Files: " << q_filename << " and " << u_filename << std::endl;
 }
@@ -374,6 +384,17 @@ void MPC::logAppliedOptimal(const Eigen::VectorXd& x_applied, const Eigen::Vecto
         }
         cost_breakdown_file_ << std::endl;
     }
+    if (horizon_breakdown_file_.is_open()) {
+        static const char* kHTerms[] = {"posture", "control", "joint_vel", "height", "velocity", "upright",
+                                        "balance", "pelvis_feet", "walk", "foot_anchor", "gait", "terminal"};
+        const auto& hb = ilqr_.horizonCostBreakdown();
+        horizon_breakdown_file_ << t_idx_ << "," << (t_idx_ * dt_) << "," << last_solve_cost_;
+        for (const char* term : kHTerms) {
+            auto it = hb.find(term);
+            horizon_breakdown_file_ << "," << (it != hb.end() ? it->second : 0.0);
+        }
+        horizon_breakdown_file_ << std::endl;
+    }
 }
 
 void MPC::finalizeOptimalTrajectoryLog() {
@@ -388,6 +409,10 @@ void MPC::finalizeOptimalTrajectoryLog() {
     if (cost_breakdown_file_.is_open()) {
         cost_breakdown_file_.flush();
         cost_breakdown_file_.close();
+    }
+    if (horizon_breakdown_file_.is_open()) {
+        horizon_breakdown_file_.flush();
+        horizon_breakdown_file_.close();
     }
     std::cout << "Optimal trajectory logs finalized: " << trajectory_base_path_
               << "/q_optimal.csv, u_optimal.csv, and cost_breakdown.csv" << std::endl;

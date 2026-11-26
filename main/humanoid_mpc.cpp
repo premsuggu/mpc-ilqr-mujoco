@@ -113,6 +113,10 @@ int main(int argc, char** argv) {
     
     mpc.setMaxIterations(config.mpc.ilqr_settings.max_iterations);
     mpc.setTolerance(config.mpc.ilqr_settings.tolerance);
+    // initial_regularization was parsed but never applied before Phase 35 (lambda started at a
+    // hard-coded 1e-6). With reset_regularization (default) every solve starts at reg_min.
+    mpc.setRegularization(config.mpc.ilqr_settings.initial_regularization);
+    mpc.setResetRegularization(config.mpc.ilqr_settings.reset_regularization);
     std::cout << "iLQR iterations per solve: " << config.mpc.ilqr_settings.max_iterations
               << ", tolerance: " << config.mpc.ilqr_settings.tolerance << std::endl;
 

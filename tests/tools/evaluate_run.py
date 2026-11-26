@@ -19,7 +19,8 @@ task", rather than the solver's own success flag (which stays true even for a fa
 Usage (run from the repo root, humanoid-mpc conda env active):
     python tests/tools/evaluate_run.py <config.yaml> [--log run_log.txt] [--static]
         [--max-tilt 5] [--max-height-err 0.03] [--max-drift 0.05]
-        [--max-slip 0.01] [--max-lift 0.01] [--gait [--min-apex-frac 0.5]] [--walk]
+        [--max-slip 0.01] [--max-lift 0.01] [--slip-offset X Y Z]
+        [--gait [--min-apex-frac 0.5]] [--walk]
 
 Exit code 0 = all checks pass, 1 = at least one failed, 2 = could not evaluate.
 """
@@ -50,15 +51,18 @@ def load_contacts(path, n_rows):
     return out
 
 
-def foot_metrics(model, q, feet, contacts):
-    """Max stance slip (xy) and lift (z) per foot, measured from each stance phase's onset."""
+def foot_metrics(model, q, feet, contacts, offset=None):
+    """Max stance slip (xy) and lift (z) per foot, measured from each stance phase's onset.
+    `offset` (foot-body frame, m) moves the measured point off the body origin, e.g. to the
+    sphere-centre line of a line foot, where foot roll alone causes almost no xy motion."""
+    off = np.zeros(3) if offset is None else np.asarray(offset, dtype=float)
     data = mujoco.MjData(model)
     ids = [model.body(name).id for name in feet]
     pos = np.zeros((len(q), len(ids), 3))
     for k, qk in enumerate(q):
         data.qpos[:] = qk
         mujoco.mj_kinematics(model, data)
-        pos[k] = data.xpos[ids]
+        pos[k] = data.xpos[ids] + np.einsum("bij,j->bi", data.xmat[ids].reshape(-1, 3, 3), off)
     slip = lift = 0.0
     for f in range(len(ids)):
         onset = None
@@ -106,6 +110,9 @@ def main():
     ap.add_argument("--max-drift", type=float, default=0.05)
     ap.add_argument("--max-slip", type=float, default=0.01)
     ap.add_argument("--max-lift", type=float, default=0.01)
+    ap.add_argument("--slip-offset", type=float, nargs=3, metavar=("X", "Y", "Z"),
+                    help="measure slip/lift at this foot-frame point instead of the body origin "
+                         "(line feet: 0 0 -0.05, the sphere-centre line)")
     ap.add_argument("--gait", action="store_true", help="stepping task: also check swing apexes")
     ap.add_argument("--min-apex-frac", type=float, default=0.5)
     ap.add_argument("--walk", action="store_true", help="walking task: check forward progress")
@@ -133,7 +140,7 @@ def main():
     tilt = tilt_deg(q[:, 3:7])
     height_err = np.abs(q[:, 2] - ref_z)
     drift = np.linalg.norm(q[:, :2] - q[0, :2], axis=1)
-    slip, lift = foot_metrics(model, q, feet, contacts)
+    slip, lift = foot_metrics(model, q, feet, contacts, args.slip_offset)
 
     fails = nans = 0
     if args.log and os.path.exists(args.log):

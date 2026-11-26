@@ -67,6 +67,11 @@ struct MpcParams {
     // iLQR solver settings
     struct ILQRSettings {
         double initial_regularization;
+        // Reset the regularization to reg_min at the start of every solve (every MPC step).
+        // Without it lambda carries over between MPC steps and can ratchet to reg_max, where each
+        // step is microscopic and the relative-change test stops the solve after one iteration
+        // (a stall that looks like convergence; docs/work-log.md Phase 35).
+        bool reset_regularization = true;
         int max_iterations;
         double tolerance;
         double reg_min;

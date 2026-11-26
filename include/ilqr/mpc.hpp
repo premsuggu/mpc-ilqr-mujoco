@@ -60,6 +60,9 @@ public:
      */
     void setMaxIterations(int max_iter) { ilqr_.setMaxIterations(max_iter); }
     void setTolerance(double tol) { ilqr_.setTolerance(tol); }
+    void setResetRegularization(bool reset) { ilqr_.setResetRegularization(reset); }
+    void setRegularization(double lambda) { ilqr_.setRegularization(lambda); }
+    double getRegularization() const { return ilqr_.regularization(); }
     
     /**
      * @brief Configure norm parameters for all cost terms
@@ -93,6 +96,8 @@ public:
 
     // Per-cost-term breakdown for the step just applied (see iLQR::costBreakdown() for keys)
     const std::map<std::string, double>& getCostBreakdown() const { return ilqr_.costBreakdown(); }
+    // Same terms summed over the planned horizon (+ "terminal"); adds up to getLastSolveCost()
+    const std::map<std::string, double>& getHorizonCostBreakdown() const { return ilqr_.horizonCostBreakdown(); }
 
     // Trajectory access for logging
     void getNominalTrajectory(std::vector<Eigen::VectorXd>& x_traj,
@@ -127,6 +132,7 @@ private:
     std::string trajectory_base_path_;
     std::ofstream q_optimal_file_;
     std::ofstream u_optimal_file_;
+    std::ofstream horizon_breakdown_file_;  // cost_breakdown_horizon.csv: horizon-summed terms
     std::ofstream cost_breakdown_file_;  // per-term cost breakdown, opened/closed alongside the above
 
     // Helper functions
