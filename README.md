@@ -4,19 +4,36 @@
 
 A cross-platform implementation of Model Predictive Control for humanoid robots using MuJoCo physics simulation and iterative Linear Quadratic Regulator (iLQR) optimization.
 
-![Humanoid Standing Balance](results/T_h1.gif)
+| Walking at 0.5 m/s | T-pose balance |
+|:---:|:---:|
+| ![Unitree H1 walking at 0.5 m/s with iLQR MPC](results/walk_h1.gif) | ![Unitree H1 holding a T-pose](results/T_h1.gif) |
+
+## ✅ Current Results (Unitree H1, real gravity, 10 ms control step)
+
+| Task | Status |
+|---|---|
+| Standing, T-pose, 0.3 m/s push recovery | ✅ stable (regression suite: `tests/regression/realg/`) |
+| Walking 0.10 – 0.6 m/s | ✅ 10 s runs, torso tilt ≤ 4.2°; 0.5 m/s for 20 s covers 9.1 m and survives kicked starts |
+| Walking 0.7 m/s | ⚠️ walks, but tilt (5.5°) and height error are just over the bars |
+| Soft landings | ⚠️ a few steps per run land with the foot moving sideways at 1–4 m/s |
+| Real time | ⚠️ ~0.22 s of computation per 10 ms step with 9 threads (~20x slower than real time) |
+
+Walking uses a **line-foot** H1 model (`robots/h1_description/mjcf/scene_linefeet.xml`: two spheres per foot, as in Zhang et al.; H1 has no ankle roll) and a generated reference gait (`tests/tools/make_gait_ref.py`). How to run, judge and debug walking: [`docs/walking.md`](docs/walking.md); how we got here: [`docs/work-log.md`](docs/work-log.md).
 
 ## 🚀 Features
 
 - **DeepMind MJPC Alignment**: Implements exact cost functions, robust norms, and optimization algorithms from DeepMind's MJPC
 - **iLQR Solver**: Iterative Linear Quadratic Regulator with warm-start, line search, and regularization adaptation
 - **Advanced Cost Functions**: 7 robust norm types (Quadratic, L2, L22, Cosh, SmoothAbsLoss, SmoothAbs2Loss, RectifyLoss)
-- **Model Linearization**: Built-in MuJoCo `mjd_transitionFD` for accurate dynamics derivatives
+- **Model Linearization**: Finite-difference dynamics Jacobians from MuJoCo (forward differences in the solver's own state embedding)
+- **Multithreaded Solver**: Linearization, cost derivatives and line search run in parallel (`ilqr_settings.num_threads`, default all cores), with results byte-identical to single-threaded
+- **Walking**: Swing-foot gait and foot-placement costs, capture-point balance, stance-foot anchoring; walks 0.1–0.6 m/s
+- **Realism Tests**: Optional separate plant model (`plant:` config section) with mass/friction mismatch, sensor noise, control delay and pushes
 - **Quaternion-Aware**: Proper quaternion normalization and manifold-aware differentiation
 - **Hard Constraints**: Control limit handling via clamping (BoxQP support planned)
 - **Symbolic Derivatives**: CasADi-based cost derivatives for numerical stability
 - **Configuration-Driven**: All parameters and costs controlled via `config.yaml` - no code changes needed
-- **Real-time MPC**: ~180ms per control step (66.7Hz timestep, 12x slower than real-time)
+- **MPC Speed**: ~0.22 s per 10 ms control step on 9 threads for walking (~20x slower than real time)
 - **Cross-platform**: Windows, Linux, macOS
 - **Performance Profiling**: Optional compile-time profiling with zero overhead when disabled
 - **Visualization**: Python scripts for analysis and 3D MuJoCo viewer
@@ -157,6 +174,11 @@ conda activate humanoid-mpc
 # Run iLQR-based MPC (uses config.yaml by default)
 ./build/humanoid_mpc                 # Linux/macOS
 build\Release\humanoid_mpc.exe      # Windows
+
+# Walk at 0.5 m/s on the line-foot H1 (see docs/walking.md; ~4 min for 10 s on 9 threads)
+mkdir -p tests/investigation/walking/results_linefeet_walk_v050
+./build/humanoid_mpc tests/investigation/walking/config_h1_linefeet_walk_v050.yaml
+python tests/tools/evaluate_run.py tests/investigation/walking/config_h1_linefeet_walk_v050.yaml --gait --walk --contact
 
 # Run with explicit config (recommended when switching robot/task)
 ./build/humanoid_mpc config_dm.yaml  # DeepMind humanoid
@@ -363,6 +385,18 @@ python simulate.py --model robots/h1_description/mjcf/scene.xml --traj results/q
 This opens an interactive 3D viewer showing the robot executing the MPC trajectory.
 `simulate.py` now auto-selects a model that matches trajectory dimension (`nq`) to avoid common H1/DM mismatch errors.
 
+**WSL2 (WSLg):** if the viewer fails with `EGL: Failed to get EGL display`, GLFW picked the Wayland backend; run it on X11 instead:
+```bash
+WAYLAND_DISPLAY= python simulate.py --traj tests/investigation/walking/results_linefeet_walk_v050/q_optimal.csv
+```
+
+**Render a GIF** (as for the walking demo above; offscreen, Pillow only):
+```bash
+WAYLAND_DISPLAY= MUJOCO_GL=glfw python tests/tools/render_gif.py \
+    tests/investigation/walking/results_linefeet_walk_v050/q_optimal.csv results/walk_h1.gif \
+    --start 0.5 --end 10 --azimuth 125 --elevation -12 --distance 3.4
+```
+
 ### 4.1 Debug QACC Instability (NaN/Inf/Huge Warnings)
 
 If you see warnings like:
@@ -503,12 +537,16 @@ mujoco_mpc/
 ├── data/
 │   ├── q_standing.csv            # Standing reference trajectory
 │   ├── v_standing.csv            # Standing reference velocities
-│   ├── q_ref.csv                 # Walking reference (future work)
-│   └── v_ref.csv                 # Walking velocities (future work)
+│   ├── q_ref.csv                 # Original walking reference (unused)
+│   ├── v_ref.csv
+│   └── h1/stepping/              # Generated gaits: in place, 0.10/0.15/0.5/0.6 m/s walks
 ├── results/                      # Generated simulation results
 │   ├── q_optimal.csv             # Optimal state trajectory
 │   ├── u_optimal.csv             # Optimal control sequence
-│   └── stands.gif                # Demo visualization
+│   ├── walk_h1.gif               # Walking demo (0.5 m/s)
+│   └── T_h1.gif, stands.gif      # Standing / T-pose demos
+├── tests/                        # Unit tests (tests/ilqr), regression suite (tests/regression),
+│                                 # tools (evaluate_run.py, make_gait_ref.py, render_gif.py)
 ├── config.yaml                   # iLQR pipeline configuration
 ├── simulate.py                   # 3D MuJoCo visualization script
 ├── plotter.py                    # Performance analysis plotting
@@ -550,13 +588,13 @@ J = Σ_t [ W_state·ρ(r_state) + W_ctrl·ρ(r_ctrl)
 Each cost term has configurable norm type and parameters (p, q) via `config.yaml`.
 
 ### **Dynamics Linearization**
-- **Method**: Symbolic differentiation with CasADi + Pinocchio
-- **Jacobians**: A_t (51×51), B_t (51×19) computed analytically
+- **Method**: Finite differences of MuJoCo's dynamics (A_t, B_t) + symbolic cost derivatives (CasADi + Pinocchio)
+- **Jacobians**: A_t (51×51), B_t (51×19) by forward differences (eps 1e-6), one horizon node per worker thread
 - **Cost Derivatives**: Symbolic computation of gradients and Hessians
   - State/Control costs: Analytical derivatives through norm functions
   - CoM costs: Pinocchio for CoM Jacobian/Hessian w.r.t. q
   - End-effector costs: CasADi automatic differentiation
-- **Advantage**: More accurate and faster than finite differences
+- **Advantage**: Dynamics derivatives include contact; cost derivatives are exact
 
 ### **Symbolic Derivatives Architecture**
 The `symDerivatives` class provides analytical derivatives for all cost terms:
@@ -800,7 +838,7 @@ mpc:
 ### **Reference Trajectories**
 
 - **Standing pose**: `data/q_standing.csv` - All joints at 0° except base height (Z = 1.0432m for unitree h1)
-- **Walking motion** (for future use): `data/q_ref.csv` and `data/v_ref.csv`
+- **Walking**: `data/h1/stepping/{q,v,contact}_walk_v0XX.csv`, generated by `tests/tools/make_gait_ref.py --speed <m/s>` for the line-foot model (see `docs/walking.md`)
 - **Others**: Reference trajectories in `.h5` and `.npz` format
 
 ## 🐛 Troubleshooting
