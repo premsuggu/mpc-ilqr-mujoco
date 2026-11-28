@@ -2,6 +2,8 @@
 #include "ilqr/ilqr.hpp"
 #include "ilqr/mpc.hpp"
 #include "ilqr/config.hpp"
+#include "ilqr/plant.hpp"
+#include <memory>
 #include "rerun/rerun_logger.hpp"
 #include <iostream>
 #include <chrono>
@@ -245,9 +247,49 @@ void runSimulation(RobotUtils& robot, MPC& mpc, const Config& config, RerunLogge
     const int kMaxConsecutiveFailures = 5;
     int consecutive_failures = 0;
 
+    // Realism tests (docs/work-log.md Phase 35, Phase D): with `plant.enabled`, a separate plant
+    // simulation is the robot. The MPC sees its (noisy) measured state, the plant gets the
+    // (delayed) command and any pushes, and its TRUE state is logged to q_plant.csv (the planner's
+    // q_optimal.csv then holds the measured states). With default settings this reproduces the
+    // plain run byte for byte.
+    std::unique_ptr<Plant> plant;
+    std::ofstream plant_log;
+    std::vector<mjtNum> plant_state;
+    if (config.plant.enabled) {
+        const double g[3] = {config.mpc.gravity[0], config.mpc.gravity[1], config.mpc.gravity[2]};
+        plant = std::make_unique<Plant>(config.plant, config.model_path, config.left_foot_body_name,
+                                        config.right_foot_body_name, config.mpc.physics_dt, g,
+                                        config.mpc.contact_impratio);
+        if (!plant->ok()) throw std::runtime_error("Failed to create the plant simulation.");
+        Eigen::VectorXd x0;
+        robot.getState(x0);
+        plant->setState(x0);
+        if (config.save_trajectories) {
+            plant_log.open(config.results_path + "/q_plant.csv", std::ios::out | std::ios::trunc);
+            plant_log << "step,time_sec";
+            for (int i = 0; i < robot.nq(); ++i) plant_log << ",q_" << i;
+            plant_log << std::endl;
+        }
+    }
+
     for (int step = 0; step < config.mpc.sim_steps; ++step) {
         Eigen::VectorXd x_current(robot.nx());
-        robot.getState(x_current);
+        if (plant) {
+            const Eigen::VectorXd x_true = plant->trueState();
+            if (plant_log.is_open()) {  // same row convention as q_optimal.csv (MPC::logAppliedOptimal)
+                plant_log << (step + 1) << "," << ((step + 1) * config.mpc.dt);
+                for (int i = 0; i < robot.nq(); ++i) plant_log << "," << x_true(i);
+                plant_log << std::endl;
+            }
+            x_current = plant->measure();
+            // The planner's live data (seed of its rollouts / linearization) = the plant's
+            // integration state with the measured qpos/qvel, as in a plain run.
+            plant->exportIntegrationState(plant_state);
+            robot.setIntegrationState(plant_state);
+            robot.setState(x_current);
+        } else {
+            robot.getState(x_current);
+        }
 
         if (!x_current.allFinite()) {
             std::cerr << "NaN detected in state at step " << step << ", breaking." << std::endl;
@@ -348,9 +390,13 @@ void runSimulation(RobotUtils& robot, MPC& mpc, const Config& config, RerunLogge
             rerun_logger->logTorques(u_apply, torque_limits, joint_names);
         }
 
-        robot.setControl(u_apply);
-        for (int sub_step = 0; sub_step < physics_steps_per_mpc; ++sub_step) {
-            robot.step();
+        if (plant) {
+            plant->step(u_apply, step, config.mpc.dt, physics_steps_per_mpc);
+        } else {
+            robot.setControl(u_apply);
+            for (int sub_step = 0; sub_step < physics_steps_per_mpc; ++sub_step) {
+                robot.step();
+            }
         }
 
         if (config.verbose) {

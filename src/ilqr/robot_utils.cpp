@@ -240,6 +240,14 @@ void RobotUtils::setState(const Eigen::VectorXd& x) {
     unpackStateToData(x, data_);
 }
 
+void RobotUtils::setIntegrationState(const std::vector<mjtNum>& state) {
+    const int spec = mjSTATE_INTEGRATION;
+    if (!model_ || !data_ || (int)state.size() != mj_stateSize(model_, spec)) {
+        throw std::runtime_error("setIntegrationState: state size mismatch");
+    }
+    mj_setState(model_, data_, state.data(), spec);
+}
+
 // Get the robot's current state
 void RobotUtils::getState(Eigen::VectorXd& x) const {
     if (!data_) return;

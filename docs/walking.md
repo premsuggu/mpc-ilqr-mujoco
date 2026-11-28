@@ -131,6 +131,27 @@ when the heel lifts before the scheduled lift-off, which is toe-off, not sliding
   iteration: FD linearization ~43 ms, line search ~11 ms, backward pass ~6 ms (sequential),
   cost derivatives ~1 ms.
 
+### 2.3 Realism tests (separate plant)
+
+Add a `plant:` section to a config to control a separate "real robot" instead of the planner's
+own model (`include/ilqr/plant.hpp`; all defaults reproduce the plain run byte for byte):
+
+```yaml
+plant:
+  enabled: true
+  mass_scale: 1.05          # masses and inertias (planner keeps the nominal model)
+  friction_scale: 0.8       # sliding friction of every geom
+  qpos_noise_std: 0.002     # measurement noise: base position (m), base orientation (rad), joints (rad)
+  qvel_noise_std: 0.02      # measurement noise on every velocity
+  control_delay_steps: 1    # command applied one MPC step (10 ms) late
+  seed: 1
+  pushes:                   # external force pulses, world frame, at the body's CoM
+    - {t_start: 5.0, duration: 0.1, body: pelvis, force: [0, 150, 0]}
+```
+
+The plant's true state goes to `q_plant.csv` (the evaluator judges that file; `q_optimal.csv`
+holds the measured states). Results: work log Phase 35 (Phase D).
+
 ## 3. Known limitations / next steps
 
 - **Hard landings**: median touchdown speed is about 0.1 m/s, but a few steps per run land at

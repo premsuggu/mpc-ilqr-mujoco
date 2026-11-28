@@ -6,6 +6,7 @@
 #include <yaml-cpp/yaml.h>
 #include <Eigen/Dense>
 #include "ilqr/norm.hpp"
+#include "ilqr/plant_settings.hpp"
 
 // Struct to hold cost function weights
 struct CostWeights {
@@ -121,6 +122,9 @@ struct Config {
     std::string waist_lower_body_name;  // Body for Walk com_vel: 0.5*(subtreeLinVel+torso_vel)
     
     MpcParams mpc;
+
+    // Realism tests: separate plant simulation (YAML `plant:`, all defaults = plain run)
+    PlantSettings plant;
     
     // Pre-built cost matrices (constructed after loading robot dimensions)
     Eigen::MatrixXd Q;

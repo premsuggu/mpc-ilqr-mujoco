@@ -1,5 +1,6 @@
 #include "ilqr/config.hpp"
 #include <iostream>
+#include <stdexcept>
 
 Config loadConfigFromFile(const std::string& filepath) {
     Config config;
@@ -46,6 +47,35 @@ Config loadConfigFromFile(const std::string& filepath) {
         config.verbose = yaml_node["logging"]["verbose"].as<bool>();
         config.save_trajectories = yaml_node["logging"]["save_trajectories"].as<bool>();
         
+        // Realism tests (docs/work-log.md Phase 35, Phase D): optional `plant:` section
+        if (yaml_node["plant"]) {
+            const YAML::Node p = yaml_node["plant"];
+            PlantSettings& ps = config.plant;
+            ps.enabled = p["enabled"].as<bool>(false);
+            ps.mass_scale = p["mass_scale"].as<double>(1.0);
+            ps.friction_scale = p["friction_scale"].as<double>(1.0);
+            ps.qpos_noise_std = p["qpos_noise_std"].as<double>(0.0);
+            ps.qvel_noise_std = p["qvel_noise_std"].as<double>(0.0);
+            ps.control_delay_steps = p["control_delay_steps"].as<int>(0);
+            ps.seed = p["seed"].as<unsigned>(1);
+            if (ps.mass_scale <= 0.0 || ps.friction_scale <= 0.0 || ps.qpos_noise_std < 0.0 ||
+                ps.qvel_noise_std < 0.0 || ps.control_delay_steps < 0) {
+                throw std::runtime_error("plant: scales must be > 0, noise and delay >= 0");
+            }
+            if (p["pushes"]) {
+                for (const auto& n : p["pushes"]) {
+                    PlantPush push;
+                    push.t_start = n["t_start"].as<double>();
+                    push.duration = n["duration"].as<double>();
+                    push.body = n["body"].as<std::string>();
+                    const auto f = n["force"].as<std::vector<double>>();
+                    if (f.size() != 3) throw std::runtime_error("plant push: force needs 3 values");
+                    push.force = Eigen::Vector3d(f[0], f[1], f[2]);
+                    ps.pushes.push_back(push);
+                }
+            }
+        }
+
         // Load visualization parameters
         config.enable_rerun = yaml_node["visualization"]["enable_rerun"].as<bool>(false);  // Default to false
 

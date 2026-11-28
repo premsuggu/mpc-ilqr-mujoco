@@ -48,6 +48,7 @@ add_executable(humanoid_mpc
     src/ilqr/derivatives.cpp
     src/ilqr/ilqr.cpp
     src/ilqr/mpc.cpp
+    src/ilqr/plant.cpp
     src/rerun/rerun_logger.cpp
     main/humanoid_mpc.cpp
 )
@@ -154,6 +155,19 @@ if(BUILD_TESTS)
         target_compile_options(test_parallel_solver PRIVATE -fvisibility=default)
         target_link_options(test_parallel_solver PRIVATE -Wl,--no-as-needed)
         target_link_libraries(test_parallel_solver GL pthread dl)
+    endif()
+
+    # Unit test: realism-test plant (tests/ilqr/test_plant.cpp, docs/work-log.md Phase 35 Phase D).
+    add_executable(test_plant
+        src/ilqr/robot_utils.cpp
+        src/ilqr/plant.cpp
+        tests/ilqr/test_plant.cpp
+    )
+    target_link_libraries(test_plant mujoco)
+    if(UNIX AND NOT APPLE)
+        target_compile_options(test_plant PRIVATE -fvisibility=default)
+        target_link_options(test_plant PRIVATE -Wl,--no-as-needed)
+        target_link_libraries(test_plant GL pthread dl)
     endif()
 
     # Unit test: actuator-aware gravity compensation + control reference (RobotUtils only;

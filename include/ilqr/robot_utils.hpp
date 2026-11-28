@@ -42,6 +42,10 @@ public:
     // State and control interface
     void setState(const Eigen::VectorXd& x);
     void getState(Eigen::VectorXd& x) const;
+    // Overwrite the live data's full integration state (mjSTATE_INTEGRATION: qpos, qvel, act,
+    // ctrl, warm start, applied forces, ...), e.g. copied from a separate plant simulation
+    // (Plant::exportIntegrationState, docs/work-log.md Phase 35 Phase D).
+    void setIntegrationState(const std::vector<mjtNum>& state);
     void setControl(const Eigen::VectorXd& u);
     void step();
 

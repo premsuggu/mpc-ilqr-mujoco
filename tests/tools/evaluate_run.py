@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Pass/fail stability evaluation of one humanoid_mpc run (see docs/work-log.md Phase 30, Step E).
 
-Reads the run's config YAML and its results_path (q_optimal.csv, cost_breakdown.csv, plus the
-console log if given) and checks the metrics that matter for "the robot is actually doing the
+Reads the run's config YAML and its results_path (q_optimal.csv -- or q_plant.csv, the true
+state, for a `plant.enabled` realism run -- plus the console log if given) and checks the metrics that matter for "the robot is actually doing the
 task", rather than the solver's own success flag (which stays true even for a fallen robot):
 
   completion   every requested sim step produced a logged state
@@ -176,7 +176,13 @@ def main():
     if res is None:
         print("cannot evaluate: no results_path in config")
         return 2
-    qfile = os.path.join(res, "q_optimal.csv")
+    # A realism-test run (config `plant.enabled`, docs/work-log.md Phase 35 Phase D) logs the
+    # plant's TRUE state to q_plant.csv; q_optimal.csv then holds the (noisy) measured states.
+    qfile = os.path.join(res, "q_plant.csv")
+    if (cfg.get("plant") or {}).get("enabled") and os.path.exists(qfile):
+        print(f"  (judging the plant's true state: {qfile})")
+    else:
+        qfile = os.path.join(res, "q_optimal.csv")
     if not os.path.exists(qfile):
         print(f"cannot evaluate: {qfile} not found")
         return 2
