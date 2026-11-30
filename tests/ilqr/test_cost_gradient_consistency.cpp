@@ -58,6 +58,10 @@ public:
         return s.footSupportPoint(x, ee);
     }
     static void updatePlanted(iLQR& s, const Eigen::VectorXd& x0) { s.updatePlantedFeet(x0); }
+    static void updatePlacement(iLQR& s, const Eigen::VectorXd& x0) { s.updatePlacementOffset(x0); }
+    static Eigen::Vector2d gaitXY(const iLQR& s, int t, int ee) {
+        return ee == 0 ? s.support_anchor_[t].gait_xy_l : s.support_anchor_[t].gait_xy_r;
+    }
     static Eigen::Vector3d plantedPos(const iLQR& s, int ee) { return s.planted_pos_[ee]; }
     static double gaitTarget(const iLQR& s, int ee, int t_abs, bool& swing) {
         return s.gaitTargetHeight(ee, t_abs, swing);
@@ -467,6 +471,48 @@ int main() {
             }
             std::cout << "  computeEEVel vs d/dt computeEEPos: worst rel err " << worst << std::endl;
             expectTrue(vel_ok, "computeEEVel = time derivative of computeEEPos (foot body origin)");
+        }
+
+        // (b3) adaptive foot placement (Phase 35 E, method A): a measured state whose base moves
+        //      0.2 m/s faster sideways than the reference (same position) has an error of T * 0.2 m/s
+        //      in y in both modes; the landing point moves by gain * that (clamped per axis), and
+        //      the swing path's target by minjerk(s) of it (s = 0.4 at absolute step 5 of the
+        //      2..10 swing -> 0.31744), so nothing jumps at lift-off.
+        {
+            const int t0 = 4;
+            const Eigen::VectorXd xr = robot.x_ref_full_[t0];
+            Eigen::VectorXd xm = xr;
+            xm(nq + 1) += 0.2;
+            const double T = cfg.mpc.costs.balance_time_constant;
+            const double ramp = 10 * 0.064 - 15 * 0.0256 + 6 * 0.01024;
+            for (bool vel : {false, true}) {
+                solver.setFootPlacement(0.0, 0.5, 0.15, vel);
+                iLQRTestAccess::updatePlacement(solver, xm);
+                iLQRTestAccess::setNominal(solver, xs, us, h_ref);
+                iLQRTestAccess::buildQuadratics(solver, x_ref, u_ref);
+                const Eigen::Vector2d ref_xy = robot.ee_pos_ref_full_[t0 + 1][0].head<2>();
+                const Eigen::Vector2d got = iLQRTestAccess::gaitXY(solver, 1, 0);
+                const Eigen::Vector2d off(0.0, 0.5 * 0.2 * T);
+                expectTrue((solver.placementOffset() - off).norm() < 1e-9 &&
+                               (got - (ref_xy + ramp * off)).norm() < 1e-9,
+                           std::string("foot placement (") + (vel ? "velocity" : "capture_point") +
+                               "): landing offset gain * T * dv, swing target ramped by minjerk(s)");
+            }
+            solver.setFootPlacement(0.0, 5.0, 0.03, true);  // 5 * 0.2 * T > 0.03 -> clamped
+            iLQRTestAccess::updatePlacement(solver, xm);
+            expectTrue(std::abs(solver.placementOffset().y() - 0.03) < 1e-12 && solver.placementOffset().x() == 0.0,
+                       "foot placement: per-axis clamp; forward gain 0 -> no forward offset");
+            solver.setFootPlacement(0.0, 0.0, 0.15, false);
+            iLQRTestAccess::updatePlacement(solver, xm);
+            expectTrue(solver.placementOffset().isZero(), "foot placement: gains 0 -> no offset (default)");
+            robot.setGaitXYWeight(800.0);
+            solver.setFootPlacement(0.0, 0.5, 0.15, false);
+            iLQRTestAccess::updatePlacement(solver, xm);
+            checkScenario("swing-foot xy placement with adaptive offset (gait)", solver, N, nq, nx, nu, xs, us,
+                          x_ref, u_ref, h_ref, {});
+            solver.setFootPlacement(0.0, 0.0, 0.15, false);
+            iLQRTestAccess::updatePlacement(solver, xm);
+            robot.setGaitXYWeight(0.0);
         }
 
         // (c) all-feet balance support: target = midpoint of both feet even with the left

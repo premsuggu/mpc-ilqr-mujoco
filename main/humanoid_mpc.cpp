@@ -90,6 +90,8 @@ int main(int argc, char** argv) {
                                              config.mpc.costs.balance_foot_offset_y));
     mpc.setBalanceTargetReference(config.mpc.costs.balance_target == "reference");
     mpc.setBalanceAllFeet(config.mpc.costs.balance_support == "all_feet");
+    mpc.setFootPlacement(config.mpc.costs.foot_placement_gain_x, config.mpc.costs.foot_placement_gain,
+                         config.mpc.costs.foot_placement_max, config.mpc.costs.foot_placement_mode == "velocity");
     std::cout << "Balance support: " << config.mpc.costs.balance_support
               << " | gait weight " << config.mpc.costs.W_gait << ", step height "
               << config.mpc.costs.gait_step_height << " m" << std::endl;
@@ -186,6 +188,7 @@ void setupSimulation(RobotUtils& robot, Config& config) {
         throw std::runtime_error("Failed to load robot model from: " + config.model_path);
     }
     robot.setContactImpratio(config.mpc.contact_impratio);
+
     robot.setTimeStep(config.mpc.physics_dt);
     robot.setGravity(config.mpc.gravity[0], config.mpc.gravity[1], config.mpc.gravity[2]);
     std::cout << "Model loaded: nx=" << robot.nx() << ", nu=" << robot.nu() << std::endl;
