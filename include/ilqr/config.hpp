@@ -32,10 +32,6 @@ struct CostWeights {
     double gait_step_height = 0.05;
     // Swing-foot horizontal tracking of the reference foot xy (foot placement); 0 = off.
     double W_gait_xy = 0.0;
-    double foot_placement_gain = 0.0;    // adaptive foot placement (Phase 35 E), lateral; 0 = off
-    double foot_placement_gain_x = 0.0;  // forward gain (default 0, see iLQR::updatePlacementOffset)
-    double foot_placement_max = 0.15;    // m, per-axis clamp of the landing-point shift
-    std::string foot_placement_mode = "capture_point";  // or "velocity"
     // Balance support (YAML `balance_support`): "stance" (default: target on the stance feet
     // only) or "all_feet" (MJPC legged gaits: target = midpoint of both feet at every node).
     std::string balance_support = "stance";

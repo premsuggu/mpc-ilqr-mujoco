@@ -653,16 +653,14 @@ void iLQR::updateSupportAnchors() {
                 // position for this iteration, and the gait height target for this node.
                 if (balance_all_feet_) (ee == 0 ? a.foot_l : a.foot_r) = footSupportPoint(xbar_[t], ee);
                 bool swing = false;
-                double s = 0.0;
-                const double h = gaitTargetHeight(ee, t0_global_ + t, swing, &s);
+                const double h = gaitTargetHeight(ee, t0_global_ + t, swing);
                 (ee == 0 ? a.swing_l : a.swing_r) = swing;
                 (ee == 0 ? a.gait_h_l : a.gait_h_r) = h;
                 // Foot placement: the reference foot's xy at this step (its swing path)
                 const int n_ref = (int)robot_.ee_pos_ref_full_.size();
                 if (n_ref > 0) {
                     (ee == 0 ? a.gait_xy_l : a.gait_xy_r) =
-                        robot_.ee_pos_ref_full_[std::clamp(t0_global_ + t, 0, n_ref - 1)][ee].head<2>() +
-                        (10 * s * s * s - 15 * s * s * s * s + 6 * s * s * s * s * s) * placement_offset_;
+                        robot_.ee_pos_ref_full_[std::clamp(t0_global_ + t, 0, n_ref - 1)][ee].head<2>();
                 }
             }
             if (stance) {
@@ -740,7 +738,7 @@ double iLQR::refFootZ(int ee, int t_abs) const {
     return n_ref > 0 ? robot_.ee_pos_ref_full_[std::clamp(t_abs, 0, n_ref - 1)][ee](2) : 0.0;
 }
 
-double iLQR::gaitTargetHeight(int ee, int t_abs, bool& swing, double* s_out) const {
+double iLQR::gaitTargetHeight(int ee, int t_abs, bool& swing) const {
     swing = false;
     if (robot_.getGaitWeight() <= 0.0 || robot_.isStance(ee, t_abs)) return 0.0;
     int start = t_abs, end = t_abs;
@@ -749,7 +747,6 @@ double iLQR::gaitTargetHeight(int ee, int t_abs, bool& swing, double* s_out) con
     const int len = end - start + 1;
     const double s = double(t_abs - start + 1) / double(len + 1);
     swing = true;
-    if (s_out) *s_out = s;
     // Base height = the reference foot height at the last STANCE step before this swing (not at
     // t_abs: a reference that already contains a swing lift would otherwise double the bump).
     return refFootZ(ee, start - 1) + robot_.getGaitStepHeight() * std::sin(M_PI * s);
@@ -827,31 +824,6 @@ bool iLQR::balanceTarget(int t, const Eigen::Vector2d& p_cp, Eigen::Vector2d& pc
 }
 
 // Scalar balance cost w * rho(S * (CP - PCP)) at node t, against the frozen anchor.
-// Adaptive foot placement (docs/work-log.md Phase 35, Phase E method A). The reference footholds
-// are where a robot following the reference would step; a robot pushed off it must step where
-// its own momentum carries it. Two error signals (see setFootPlacement()): the capture-point
-// difference, or only its velocity part (Raibert-style). Per-axis gains: the forward gain is 0 by
-// default, because the robot walks ~24 cm behind the reference at 0.5 m/s and a forward position
-// term then shortens its steps and grows the lag (first version, saturated at the clamp).
-void iLQR::updatePlacementOffset(const Eigen::VectorXd& x0) {
-    placement_offset_.setZero();
-    const int n_ref = (int)robot_.x_ref_full_.size();
-    if (foot_placement_gain_.isZero() || n_ref == 0) return;
-    const Eigen::VectorXd& xr = robot_.x_ref_full_[std::clamp(t0_global_, 0, n_ref - 1)];
-    const int nq = robot_.nq();
-    const double T = derivatives_.getBalanceTimeConstant();
-    Eigen::Vector2d e;
-    if (foot_placement_velocity_) {
-        e = T * Eigen::Vector2d(x0(nq) - xr(nq), x0(nq + 1) - xr(nq + 1));
-    } else {
-        e = computeCapturePoint(x0, robot_.computeCoM(x0), nq, T) -
-            computeCapturePoint(xr, robot_.computeCoM(xr), nq, T);
-    }
-    for (int i = 0; i < 2; ++i) {
-        placement_offset_(i) = std::clamp(foot_placement_gain_(i) * e(i), -foot_placement_max_, foot_placement_max_);
-    }
-}
-
 double iLQR::balanceCostAt(const Eigen::VectorXd& x, int t) const {
     double S = computeSfactor(x(2));
     if (S <= 0.0) return 0.0;
@@ -1125,7 +1097,6 @@ bool iLQR::solve(const Eigen::VectorXd& x0,
     // below (after the nominal rollout) and then held fixed for that iteration.
     xbar_[0] = x0;
     updatePlantedFeet(x0);
-    updatePlacementOffset(x0);
     updateSupportAnchors();
 
 #ifdef ENABLE_PROFILING

@@ -49,9 +49,6 @@ public:
     void setBalanceFootOffset(const Eigen::Vector2d& offset) { ilqr_.setBalanceFootOffset(offset); }
     void setBalanceTargetReference(bool on) { ilqr_.setBalanceTargetReference(on); }
     void setBalanceAllFeet(bool on) { ilqr_.setBalanceAllFeet(on); }
-    void setFootPlacement(double gain_x, double gain_y, double max_offset, bool velocity_mode) {
-        ilqr_.setFootPlacement(gain_x, gain_y, max_offset, velocity_mode);
-    }
     void setFiniteDiffParams(double fd_tol, int fd_mode) {
         ilqr_.setFiniteDiffParams(fd_tol, fd_mode);
     }

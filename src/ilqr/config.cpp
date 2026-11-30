@@ -134,13 +134,6 @@ Config loadConfigFromFile(const std::string& filepath) {
         config.mpc.costs.W_gait = costs_node["W_gait"].as<double>(0.0);
         config.mpc.costs.gait_step_height = costs_node["gait_step_height"].as<double>(0.05);
         config.mpc.costs.W_gait_xy = costs_node["W_gait_xy"].as<double>(0.0);
-        config.mpc.costs.foot_placement_gain = costs_node["foot_placement_gain"].as<double>(0.0);
-        config.mpc.costs.foot_placement_max = costs_node["foot_placement_max"].as<double>(0.15);
-        config.mpc.costs.foot_placement_gain_x = costs_node["foot_placement_gain_x"].as<double>(0.0);
-        config.mpc.costs.foot_placement_mode = costs_node["foot_placement_mode"].as<std::string>("capture_point");
-        if (config.mpc.costs.foot_placement_mode != "capture_point" && config.mpc.costs.foot_placement_mode != "velocity") {
-            throw std::runtime_error("cost_weights.foot_placement_mode must be \"capture_point\" or \"velocity\"");
-        }
         config.mpc.costs.balance_support = costs_node["balance_support"].as<std::string>("stance");
         if (config.mpc.costs.balance_support != "stance" && config.mpc.costs.balance_support != "all_feet") {
             throw std::runtime_error("cost_weights.balance_support must be \"stance\" or \"all_feet\"");

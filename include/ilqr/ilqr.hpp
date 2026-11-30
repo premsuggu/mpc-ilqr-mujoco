@@ -72,18 +72,6 @@ public:
     /// true: balance target = midpoint of BOTH feet at every node (MJPC legged-gait "Balance"),
     /// instead of the stance-foot segment (see Config::balance_support). Default false.
     void setBalanceAllFeet(bool on) { balance_all_feet_ = on; }
-    // Adaptive foot placement (Phase 35 E, method A): the swing-foot LANDING point moves by an
-    // offset computed once per solve from x0, per axis gain * e, clamped to `max_offset` m:
-    //   mode capture_point: e = CP(x0) - CP(reference at t0), CP = CoM_xy + v_base_xy * T
-    //   mode velocity:      e = T * (v_base_xy - v_ref_xy)        (Raibert-style)
-    // The swing path's xy target gets minjerk(s) * offset (0 at lift-off, 1 at touchdown), so the
-    // foot is never asked to jump at lift-off. gain_y = lateral (default use), gain_x = forward.
-    void setFootPlacement(double gain_x, double gain_y, double max_offset, bool velocity_mode) {
-        foot_placement_gain_ = Eigen::Vector2d(gain_x, gain_y);
-        foot_placement_max_ = max_offset;
-        foot_placement_velocity_ = velocity_mode;
-    }
-    const Eigen::Vector2d& placementOffset() const { return placement_offset_; }
     /**
      * @brief Set the current absolute simulation step, for indexing the (unwindowed)
      * contact schedule from stance-gated cost terms (balance, etc).
@@ -171,11 +159,6 @@ private:
     std::unique_ptr<ilqr::ThreadPool> pool_;  // null = single-threaded
     SolveStats stats_;
     bool warm_start_feedback_ = false;
-    Eigen::Vector2d foot_placement_gain_ = Eigen::Vector2d::Zero();
-    double foot_placement_max_ = 0.15;
-    bool foot_placement_velocity_ = false;
-    Eigen::Vector2d placement_offset_ = Eigen::Vector2d::Zero();
-    void updatePlacementOffset(const Eigen::VectorXd& x0);
     bool warm_pred_valid_ = false;     // previous plan's prediction for the new node 0 is known
     Eigen::VectorXd warm_pred0_;       // = previous xbar[1] (solve() overwrites xbar_[0] with x0)
     void warmStartClosedLoop(const Eigen::VectorXd& x0, const std::vector<Eigen::VectorXd>& x_ref,
@@ -275,8 +258,7 @@ private:
     bool balance_target_reference_ = false;
     bool balance_all_feet_ = false;
     // Gait (swing-foot height) cost, Phase 33
-    // s_out (optional): swing phase s in (0, 1) at t_abs, as used for the sin profile
-    double gaitTargetHeight(int ee, int t_abs, bool& swing, double* s_out = nullptr) const;
+    double gaitTargetHeight(int ee, int t_abs, bool& swing) const;
     double refFootZ(int ee, int t_abs) const;
     double gaitCostAt(const Eigen::VectorXd& x, int t) const;
     void addGaitCostDerivatives(int t);

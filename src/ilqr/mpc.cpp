@@ -324,7 +324,7 @@ void MPC::enableOptimalTrajectoryLogging(const std::string& base_path) {
     // Per-solve solver diagnostics (Phase 35, Phase E)
     solver_stats_file_.open(base_path + "/solver_stats.csv", std::ios::out | std::ios::trunc);
     if (solver_stats_file_.is_open()) {
-        solver_stats_file_ << "step,time_sec,mismatch,iterations,accepted,alpha_min,cost_warm,cost_final,lambda,warm_closed_loop,placement_dx,placement_dy"
+        solver_stats_file_ << "step,time_sec,mismatch,iterations,accepted,alpha_min,cost_warm,cost_final,lambda,warm_closed_loop"
                            << std::endl;
     }
     // Same terms summed over the whole planned horizon (+ terminal); columns add up to total_cost
@@ -399,8 +399,7 @@ void MPC::logAppliedOptimal(const Eigen::VectorXd& x_applied, const Eigen::Vecto
         solver_stats_file_ << t_idx_ << "," << (t_idx_ * dt_) << "," << last_mismatch_ << ","
                            << st.iterations << "," << st.accepted << "," << st.alpha_min << ","
                            << st.cost_warm << "," << st.cost_final << "," << st.lambda_final << ","
-                           << st.warm_closed_loop << "," << ilqr_.placementOffset().x() << ","
-                           << ilqr_.placementOffset().y() << std::endl;
+                           << st.warm_closed_loop << std::endl;
     }
     if (horizon_breakdown_file_.is_open()) {
         static const char* kHTerms[] = {"posture", "control", "joint_vel", "height", "velocity", "upright",

@@ -74,7 +74,8 @@ const double s = double(t_abs - start + 1) / double(len + 1);   // 0..1 through 
 return refFootZ(ee, start - 1) + robot_.getGaitStepHeight() * std::sin(M_PI * s);
 ```
 
-Validated weights (`config_h1_linefeet_walk_v010.yaml`): `W_gait` 1e4, `W_gait_xy` 3e4,
+Validated weights (`config_h1_linefeet_walk_v010.yaml`): `W_gait` 1e4, `W_gait_xy` **1e4** (Phase 35 E; 3e4 pinned
+the footholds so tightly that the robot could not step to recover from a sideways push),
 `W_foot_anchor` 1e4, `w_balance` 3000, `W_upright` 400, `R_control` 1e-4, **horizon 70 (0.7 s)**
 for every speed 0.10-0.6 m/s: the horizon must contain the next touchdown (0.6 s steps);
 horizon 50 falls at >= 0.4 m/s. Other speeds: generate a reference with `--speed` and point a
@@ -152,14 +153,32 @@ plant:
 The plant's true state goes to `q_plant.csv` (the evaluator judges that file; `q_optimal.csv`
 holds the measured states). Results: work log Phase 35 (Phase D).
 
+### 2.4 Robustness settings (Phase 35 E)
+
+Two solver options make the walk survive realistic imperfections (both default off in the code,
+on in the walking configs where relevant):
+
+- `ilqr_settings.warm_start_feedback: true` — roll the previous plan out from the measured state
+  with its feedback gains instead of open-loop (under noise the open-loop warm start started each
+  solve 2-20x above its optimum). No effect when the measured state equals the plan's prediction.
+- `mpc.delay_compensation_steps: d` — when commands take effect d steps late, plan from the state
+  predicted through the commands in flight.
+
+Results (0.5 m/s, 10 s, plant harness): 10 ms delay, +10 % mass and 60 % friction all walk;
+velocity noise 0.02 m/s survives 3/3 seeds (5 s); a 150 N x 0.1 s sideways push is survived in
+3 of 6 timings/directions. `solver_stats.csv` (per step: plan/measurement mismatch, iterations,
+step sizes, warm-start vs final cost) is the tool for diagnosing such cases. Tried and rejected:
+a state estimator (model-based and kinematic), softer planner contacts, and hand-coded
+capture-point / Raibert foot placement — see the work log.
+
 ## 3. Known limitations / next steps
 
 - **Hard landings**: median touchdown speed is about 0.1 m/s, but a few steps per run land at
   1-4 m/s (a late sideways foot correction). Candidate: a swing-foot velocity cost near touchdown.
 - **Speed**: validated up to 0.6 m/s (36 cm steps every 0.6 s); 0.7 m/s walks but tilts 5.5 deg.
   Faster still probably needs a quicker cadence, arm swing and soft landings.
-- **Perfect model**: the simulated robot is exactly the planner's model; no noise, delay, or
-  parameter mismatch yet.
+- **Realism**: base-position noise above ~1 mm, long runs with velocity noise, and half of the
+  sideways pushes still make it fall (see 2.4).
 - **Run time**: ~0.22 s per 10 ms step with 9 threads (7x faster than before Phase B). Real time
   needs another ~20x: fewer iterations per step, cheaper FD (e.g. fewer perturbed columns), a
   shorter or coarser horizon.

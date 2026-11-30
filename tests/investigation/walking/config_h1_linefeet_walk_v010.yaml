@@ -46,7 +46,7 @@ mpc:
     W_pelvis_feet: 0.0
     W_foot_anchor: 1.0e4
     W_gait: 1e4
-    W_gait_xy: 3e4   # Phase 35 A: 3e3 -> 3e4 (feet land on the reference foothold; slip 18 -> 3 mm)
+    W_gait_xy: 1e4   # Phase 35 E: 3e4 -> 1e4 (lets the MPC step to recover: pushes 3/6 vs 1/6, noise 3/3 vs 2/3)
     gait_step_height: 0.05
     balance_support: stance
     W_walk: 0.0
@@ -100,6 +100,7 @@ mpc:
     reg_decrease_factor: 10.0
     trust_region_good: 0.5
     trust_region_poor: 0.25
+    warm_start_feedback: true   # Phase 35 E: closed-loop warm start (no effect without a plan/measurement mismatch)
     num_line_search_steps: 19
     min_linesearch_step: 1.0e-6   # 1e-3 floor caused the dt 0.01 stall (Phase 31)
     line_search_tolerance: 1.0e-6
