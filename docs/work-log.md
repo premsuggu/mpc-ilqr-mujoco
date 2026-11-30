@@ -871,3 +871,17 @@ So the hand-coded foot-placement offset (method A, both forms, ramped) does not 
 **Validation of the adopted configs (plain simulation, 10 s):** 0.10: tilt 1.3deg, slip 4.7 mm; 0.15: 1.2deg, 5.2 mm; 0.50: 3.0deg (was 3.5), 1.8 cm, 7.4 mm, x 4.10/4.19; 0.60: 3.9deg (was 4.2), 2.2 cm, 4.6 mm, x 4.93/5.03 — all pass every check except touchdown speed (unchanged open issue). `docs/walking.md` updated (validated weights, new section 2.4 Robustness settings). Code = `abe41a6` (verified then: suite ALL PASS, byte-identical), so the suite result stands.
 
 **Docs (2026-11-30, user: "update everything"):** README results table (realistic-condition walking, sideways pushes 3/6, base-noise limit, tilt <= 3.9deg) and feature list (robust MPC options) updated on top of the user's own README layout edit (stacked GIFs) and `.gitignore` rule (`*build*/`), committed together; AGENTS.md status paragraph updated and its stale note that docs/ files are untracked corrected (work-log, walking.md and the report are force-added).
+
+### Report update (2026-12-01, user: "update the report, add media, cleaner design, new flow diagram")
+
+`docs/report.tex` rewritten to the current state. Previously it said walking was unsolved and described `mjd_transitionFD` linearization.
+- **Content now covers:** raw-embedding FD linearization, per-solve λ reset, closed-loop warm start / delay compensation, walking cost terms (reference balance target, foot anchor, gait height/xy) with the validated weights, line-foot model, gait generator, parallel solver, the 14 defects fixed on the way to walking (Phases 15-35), evaluation criteria, regression suite, walking speeds, realism matrix, limitations (landings, sideways pushes, base-pose noise, ~20x from real time).
+- **Numbers:** taken from fresh `evaluate_run.py` runs of the committed regression and walking results (2026-12-01), or quoted from Phases C-E.
+- **Figures:** in `docs/figures/` (referenced through `\graphicspath`), all produced from run outputs by the new `tests/tools/make_report_figures.py`:
+  - walking filmstrip (side view, 0.5 m/s);
+  - standing / T-pose stills;
+  - walking time series (base x vs reference, tilt, foot heights vs schedule);
+  - speed-vs-tilt plot;
+  - Phase B timing bars;
+  - a redrawn control-loop diagram (matplotlib; the old `docs/mpc_flow.png` had wrong arrows and predates Phases 30-35; it is left untouched, no longer referenced).
+- **Not compiled:** there is no LaTeX engine on this machine.
