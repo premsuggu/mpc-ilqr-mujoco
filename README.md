@@ -4,17 +4,20 @@
 
 A cross-platform implementation of Model Predictive Control for humanoid robots using MuJoCo physics simulation and iterative Linear Quadratic Regulator (iLQR) optimization.
 
-| Walking at 0.5 m/s | T-pose balance |
-|:---:|:---:|
-| ![Unitree H1 walking at 0.5 m/s with iLQR MPC](results/walk_h1.gif) | ![Unitree H1 holding a T-pose](results/T_h1.gif) |
+![Unitree H1 walking at 0.5 m/s with iLQR MPC](results/walk_h1.gif)
+
+![Unitree H1 holding a T-pose](results/T_h1.gif)
 
 ## ✅ Current Results (Unitree H1, real gravity, 10 ms control step)
 
 | Task | Status |
 |---|---|
 | Standing, T-pose, 0.3 m/s push recovery | ✅ stable (regression suite: `tests/regression/realg/`) |
-| Walking 0.10 – 0.6 m/s | ✅ 10 s runs, torso tilt ≤ 4.2°; 0.5 m/s for 20 s covers 9.1 m and survives kicked starts |
+| Walking 0.10 – 0.6 m/s | ✅ 10 s runs, torso tilt ≤ 3.9°; 0.5 m/s for 20 s covers 9.1 m and survives kicked starts |
 | Walking 0.7 m/s | ⚠️ walks, but tilt (5.5°) and height error are just over the bars |
+| Walking under realistic conditions (0.5 m/s, robot ≠ planner model) | ✅ 10 ms control delay, +10 % mass, 60 % floor friction, velocity sensor noise (3/3 seeds) |
+| Sideways push while walking (150 N × 0.1 s) | ⚠️ survived in 3 of 6 timings/directions |
+| Base-position sensor noise | ⚠️ ~1 mm tolerated, 2 mm still makes it fall |
 | Soft landings | ⚠️ a few steps per run land with the foot moving sideways at 1–4 m/s |
 | Real time | ⚠️ ~0.22 s of computation per 10 ms step with 9 threads (~20x slower than real time) |
 
@@ -29,6 +32,7 @@ Walking uses a **line-foot** H1 model (`robots/h1_description/mjcf/scene_linefee
 - **Multithreaded Solver**: Linearization, cost derivatives and line search run in parallel (`ilqr_settings.num_threads`, default all cores), with results byte-identical to single-threaded
 - **Walking**: Swing-foot gait and foot-placement costs, capture-point balance, stance-foot anchoring; walks 0.1–0.6 m/s
 - **Realism Tests**: Optional separate plant model (`plant:` config section) with mass/friction mismatch, sensor noise, control delay and pushes
+- **Robust MPC Options**: Closed-loop warm start (`ilqr_settings.warm_start_feedback`), delay compensation (`mpc.delay_compensation_steps`), and per-step solver diagnostics (`solver_stats.csv`)
 - **Quaternion-Aware**: Proper quaternion normalization and manifold-aware differentiation
 - **Hard Constraints**: Control limit handling via clamping (BoxQP support planned)
 - **Symbolic Derivatives**: CasADi-based cost derivatives for numerical stability
