@@ -61,6 +61,10 @@ struct MpcParams {
     double contact_impratio;
     // "zero" (default, torque actuators) or "joint_position" (position-servo actuators)
     std::string control_reference = "zero";
+    // Delay compensation (Phase 35 E): the controller's estimate of its command latency in MPC
+    // steps. > 0: plan from the measured state predicted that many steps ahead through the
+    // commands already in flight, with the reference clock shifted to match. Default 0 (off).
+    int delay_compensation_steps = 0;
     CostWeights costs;
     double joint_limit_weight;
     double torque_limit_weight;
@@ -77,6 +81,8 @@ struct MpcParams {
         // 0 = all hardware threads, 1 = single-threaded. Results are bit-identical for any value
         // (docs/work-log.md Phase 35, Phase B).
         int num_threads = 0;
+        // Closed-loop warm start (Phase 35 E): see iLQR::setWarmStartFeedback. Default off.
+        bool warm_start_feedback = false;
         int max_iterations;
         double tolerance;
         double reg_min;

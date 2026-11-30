@@ -92,6 +92,10 @@ void iLQR::initializeWithReference(const Eigen::VectorXd& x0,
     if (prev_xbar && prev_ubar && 
         prev_xbar->size() == xbar_.size() && prev_ubar->size() == ubar_.size()) {
         
+        // Previous plan's prediction for the new first node (used by the closed-loop warm start)
+        warm_pred0_ = (*prev_xbar)[1];
+        warm_pred_valid_ = true;
+
         // Shift the entire previous solution forward by one timestep
         for (int t = 0; t < N_ - 1; ++t) {
             ubar_[t] = (*prev_ubar)[t + 1];
@@ -105,6 +109,7 @@ void iLQR::initializeWithReference(const Eigen::VectorXd& x0,
         robot_.rolloutOneStep(xbar_[N_ - 1], ubar_[N_ - 1], xbar_[N_]);
         
     } else {
+        warm_pred_valid_ = false;
         // COLD START - Apply selected strategy
         
         if (strategy == 0) {
@@ -161,6 +166,41 @@ void iLQR::parallelFor(int begin, int end, const std::function<void(int, int)>& 
         pool_->parallelFor(begin, end, body);
     } else {
         for (int i = begin; i < end; ++i) body(i, 0);
+    }
+}
+
+// Closed-loop warm start (docs/work-log.md Phase 35, Phase E). With a persistent mismatch between
+// the measured state and the previous plan (noise, delay, model error), rolling the shifted
+// controls out OPEN-loop from the measured state drifts away from the plan (measured: warm-start
+// cost 13-20x the solved cost under 0.02 m/s velocity noise). Rolling them out with the previous
+// feedback gains steers back toward the plan instead. The shifted node t is the previous node
+// t+1, so it uses K_[t+1] (K_ still holds the previous solve's gains here) and the previous
+// prediction xbar[t+1] (node 0: warm_pred0_). The cheaper of the two rollouts is kept; since
+// iteration 0 re-rolls ubar_ open-loop from x0, storing the closed-loop controls in ubar_ makes
+// that rollout reproduce the closed-loop trajectory exactly.
+void iLQR::warmStartClosedLoop(const Eigen::VectorXd& x0, const std::vector<Eigen::VectorXd>& x_ref,
+                               const std::vector<Eigen::VectorXd>& u_ref) {
+    std::vector<Eigen::VectorXd> xo(N_ + 1), xc(N_ + 1), uc(N_);
+    xo[0] = x0;
+    xc[0] = x0;
+    robot_.beginRollout();
+    for (int t = 0; t < N_; ++t) robot_.rolloutOneStep(xo[t], ubar_[t], xo[t + 1]);
+    robot_.beginRollout();
+    try {
+        for (int t = 0; t < N_; ++t) {
+            const Eigen::VectorXd& pred = (t == 0) ? warm_pred0_ : xbar_[t];
+            const Eigen::MatrixXd& K = K_[std::min(t + 1, N_ - 1)];
+            uc[t] = ubar_[t] + K * (xc[t] - pred);
+            robot_.rolloutOneStep(xc[t], uc[t], xc[t + 1]);
+        }
+    } catch (const std::exception&) {
+        return;  // keep the open-loop warm start
+    }
+    const double cost_open = computeTotalCost(xo, ubar_, x_ref, u_ref);
+    const double cost_closed = computeTotalCost(xc, uc, x_ref, u_ref);
+    if (std::isfinite(cost_closed) && cost_closed < cost_open) {
+        ubar_ = uc;
+        stats_.warm_closed_loop = 1;
     }
 }
 
@@ -464,6 +504,9 @@ bool iLQR::forwardPassLineSearch(const Eigen::VectorXd& x0,
                 xbar_ = std::move(cands[j].x);
                 ubar_ = std::move(cands[j].u);
                 new_cost = cands[j].cost;
+                const double alpha = alphas[hi - j];
+                stats_.alpha_min = (stats_.accepted == 0) ? alpha : std::min(stats_.alpha_min, alpha);
+                ++stats_.accepted;
                 return true;
             }
         }
@@ -1089,7 +1132,10 @@ bool iLQR::solve(const Eigen::VectorXd& x0,
     // every step became microscopic and the relative-change test below stopped the solve after
     // one iteration, while the plan drifted into a predicted fall.
     if (reset_regularization_) reg_lambda_ = reg_min_;
+    stats_ = SolveStats{};
+    if (warm_start_feedback_ && warm_pred_valid_) warmStartClosedLoop(x0, x_ref, u_ref);
     for (int iter = 0; iter < max_iterations_; ++iter) {
+        ++stats_.iterations;
         double previous_cost = current_cost;
         try {
             // Set current initial state
@@ -1115,6 +1161,7 @@ bool iLQR::solve(const Eigen::VectorXd& x0,
             // trust-region ratio and convergence test below compare like with like.
             previous_cost = computeTotalCost(xbar_, ubar_, x_ref, u_ref);
             current_cost = previous_cost;
+            if (iter == 0) stats_.cost_warm = previous_cost;
 
             // Linearize dynamics & cost
 #ifdef ENABLE_PROFILING
@@ -1246,6 +1293,8 @@ bool iLQR::solve(const Eigen::VectorXd& x0,
     }
 
     cost_out = current_cost;
+    stats_.cost_final = current_cost;
+    stats_.lambda_final = reg_lambda_;
 
     if (!made_progress) {
         // This call never accepted an improving step (line search failed at every attempt,

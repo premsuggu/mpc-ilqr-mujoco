@@ -20,6 +20,8 @@ struct PlantSettings {
     double friction_scale = 1.0;   // every geom's sliding friction x this
     double qpos_noise_std = 0.0;   // measurement noise: base position (m), base orientation (rad,
                                    // small random rotation), joint angles (rad)
+    double qpos_joint_noise_std = -1.0;  // joint-angle noise (rad); < 0 = same as qpos_noise_std
+                                         // (encoders are usually far better than the base estimate)
     double qvel_noise_std = 0.0;   // measurement noise on every velocity (m/s, rad/s)
     int control_delay_steps = 0;   // the plant applies the command from this many MPC steps ago
     unsigned seed = 1;             // noise random seed

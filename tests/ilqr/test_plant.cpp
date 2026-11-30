@@ -10,6 +10,7 @@
 #include "ilqr/plant.hpp"
 #include "ilqr/robot_utils.hpp"
 #include <cmath>
+#include <deque>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -192,6 +193,40 @@ int main() {
         const double dvy = p.trueState()(nq + 1) - q.trueState()(nq + 1);
         std::cout << "  base vy difference after the push: " << dvy << " m/s" << std::endl;
         expectTrue(dvy > 0.1, "push moves the base along +y");
+    }
+
+    // 3. Delay compensation (Phase 35 E): with a perfect model and a 2-step plant delay, the state
+    //    predicted at step k through the 2 commands in flight (RobotUtils::predictThrough, planner
+    //    live data = plant integration state with the measured qpos/qvel, as in main) equals the
+    //    plant's true state at step k+2, bit for bit.
+    {
+        PlantSettings s;
+        s.control_delay_steps = 2;
+        Plant p = makePlant(s);
+        p.setState(x0);
+        RobotUtils planner;
+        planner.loadModel(kModel, "left_ankle_link", "right_ankle_link");
+        planner.setContactImpratio(100.0);
+        planner.setTimeStep(0.01);
+        planner.setGravity(kGravity[0], kGravity[1], kGravity[2]);
+        std::vector<Eigen::VectorXd> cmds, predicted, truth;
+        std::deque<Eigen::VectorXd> in_flight;
+        std::vector<mjtNum> st;
+        for (int k = 0; k < 40; ++k) {
+            truth.push_back(p.trueState());
+            p.exportIntegrationState(st);
+            planner.setIntegrationState(st);
+            predicted.push_back(planner.predictThrough(p.trueState(), in_flight));
+            Eigen::VectorXd u = command(robot, k);
+            in_flight.push_back(u);
+            if (in_flight.size() > 2) in_flight.pop_front();
+            p.step(u, k, 0.01, 1);
+        }
+        bool exact = true;
+        for (int k = 2; k + 2 < 40; ++k) exact = exact && (predicted[k].array() == truth[k + 2].array()).all();
+        expectTrue(exact, "delay compensation: predicted state at k == true plant state at k+2 (exact model)");
+        expectTrue((planner.predictThrough(x0, std::deque<Eigen::VectorXd>{}).array() == x0.array()).all(),
+                   "predictThrough with no commands returns the state unchanged");
     }
 
     if (g_failures > 0) {

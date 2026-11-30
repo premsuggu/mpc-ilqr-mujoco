@@ -62,6 +62,20 @@ public:
     void rolloutOneStep(const Eigen::VectorXd& x, const Eigen::VectorXd& u,
                         Eigen::VectorXd& x_next);
 
+    // State after applying `commands` in order from x (one rollout seeded from the live data, as
+    // beginRollout()); x itself if `commands` is empty. Used for delay compensation (Phase 35 E).
+    template <typename Container>
+    Eigen::VectorXd predictThrough(const Eigen::VectorXd& x, const Container& commands) {
+        Eigen::VectorXd xp = x, xn;
+        if (commands.empty()) return xp;
+        beginRollout();
+        for (const Eigen::VectorXd& u : commands) {
+            rolloutOneStep(xp, u, xn);
+            xp = xn;
+        }
+        return xp;
+    }
+
     // Finite difference linearization
     // eps <= 0 (the default) means "use the configured fd_tolerance_" (YAML
     // ilqr_settings.fd_tolerance). This default used to be 1e-5, which silently bypassed the

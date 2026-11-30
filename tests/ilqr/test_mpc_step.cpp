@@ -13,6 +13,7 @@
 #include "ilqr/mpc.hpp"
 #include "ilqr/robot_utils.hpp"
 #include <algorithm>
+#include <memory>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -70,6 +71,19 @@ int main() {
     expectTrue(ok, "stepOnce succeeds from the standing reference");
     expectTrue(mpc.getTimeIndex() == 1, "t_idx advances to 1 after a successful step");
     expectTrue(u.allFinite(), "applied control is finite");
+
+    // 1c) Solver stats (docs/work-log.md Phase 35, Phase E): consistent bookkeeping.
+    {
+        const auto& st = mpc.getSolveStats();
+        std::cout << "  stats: iterations " << st.iterations << ", accepted " << st.accepted
+                  << ", alpha_min " << st.alpha_min << ", cost warm " << st.cost_warm << " -> final "
+                  << st.cost_final << ", lambda " << st.lambda_final << std::endl;
+        expectTrue(st.iterations >= 1 && st.accepted <= st.iterations, "solver stats: 1 <= iterations, accepted <= iterations");
+        expectTrue(st.cost_final <= st.cost_warm + 1e-12, "solver stats: final cost <= warm-start cost (line search never worsens)");
+        expectTrue(std::abs(st.cost_final - mpc.getLastSolveCost()) < 1e-12, "solver stats: final cost = reported solve cost");
+        expectTrue((st.accepted == 0) == (st.alpha_min == 0.0) && st.alpha_min <= 1.0, "solver stats: alpha_min set iff a step was accepted");
+        expectTrue(mpc.getLastMismatch() == 0.0, "first step: no previous plan -> mismatch 0");
+    }
 
     // 1b) Horizon cost breakdown (docs/work-log.md Phase 35): its terms add up to the solved total,
     //     and each running term is at least its node-0 value (sums of non-negative node costs).
@@ -146,6 +160,51 @@ int main() {
                    "with reset, an inherited lambda = 1e6 gives the same control as a fresh solve");
         expectTrue((u_off - u_fresh).norm() > 1e-9,
                    "without reset, the inherited lambda = 1e6 changes the solve (check is sensitive)");
+    }
+
+    // 5) Closed-loop warm start (docs/work-log.md Phase 35, Phase E). Two MPCs take the same first
+    //    step; then the measured state is perturbed (as by sensor noise). With warm_start_feedback
+    //    the solver keeps the cheaper of the open-/closed-loop warm starts, so its warm-start cost
+    //    is <= the open-loop one; without a mismatch both warm starts coincide.
+    {
+        const auto& s = cfg.mpc.ilqr_settings;
+        auto make = [&](bool fb) {
+            auto m = std::make_unique<MPC>(robot, N, cfg.mpc.dt, cfg.urdf_path);
+            m->configureNorms(cfg.norm_params);
+            m->setBalanceTimeConstant(cfg.mpc.costs.balance_time_constant);
+            m->configureSolver(s.reg_min, s.reg_max, s.reg_increase_factor, s.reg_decrease_factor,
+                               s.trust_region_good, s.trust_region_poor, s.num_line_search_steps,
+                               s.min_linesearch_step, s.line_search_tolerance, s.quu_regularization,
+                               s.convergence_threshold);
+            m->setMaxIterations(s.max_iterations);
+            m->setTolerance(s.tolerance);
+            m->setWarmStartFeedback(fb);
+            return m;
+        };
+        auto off = make(false), on = make(true);
+        Eigen::VectorXd xs(robot.nx()), us(robot.nu());
+        robot.setState(robot.x_ref_full_[0]);
+        robot.getState(xs);
+        off->stepOnce(xs, us);
+        robot.setState(robot.x_ref_full_[0]);
+        on->stepOnce(xs, us);
+        expectTrue(on->getSolveStats().warm_closed_loop == 0, "first step (cold start): no closed-loop warm start");
+
+        Eigen::VectorXd xp = xs;
+        for (int i = robot.nq(); i < robot.nx(); ++i) xp(i) += 0.05 * std::sin(1.7 * i);  // velocity "noise"
+        robot.setState(xp);
+        off->stepOnce(xp, us);
+        robot.setState(xp);
+        on->stepOnce(xp, us);
+        const auto& so = off->getSolveStats();
+        const auto& sc = on->getSolveStats();
+        std::cout << "  perturbed step: warm cost open-loop " << so.cost_warm << ", with feedback "
+                  << sc.cost_warm << " (closed-loop used: " << sc.warm_closed_loop << "), mismatch "
+                  << on->getLastMismatch() << std::endl;
+        expectTrue(on->getLastMismatch() > 0.0 && std::abs(on->getLastMismatch() - off->getLastMismatch()) < 1e-12,
+                   "perturbed measurement: same nonzero mismatch for both");
+        expectTrue(sc.cost_warm <= so.cost_warm + 1e-9, "warm_start_feedback: warm-start cost <= open-loop warm start");
+        expectTrue(so.warm_closed_loop == 0, "option off: open-loop warm start only");
     }
 
     if (g_failures > 0) {

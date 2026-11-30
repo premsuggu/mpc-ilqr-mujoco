@@ -35,6 +35,22 @@ public:
     // derivatives, line-search candidates). 1 = the original single-threaded code path; n > 1
     // gives bit-identical results, only faster (docs/work-log.md Phase 35, Phase B).
     void setNumThreads(int n);
+
+    // Per-solve diagnostics (docs/work-log.md Phase 35, Phase E): written to solver_stats.csv by MPC.
+    struct SolveStats {
+        int iterations = 0;          // iterations started
+        int accepted = 0;            // line searches that accepted a step
+        double alpha_min = 0.0;      // smallest accepted step size (0 if none accepted)
+        double cost_warm = 0.0;      // cost of the warm start rolled out from x0 (iteration 0)
+        double cost_final = 0.0;     // cost returned
+        double lambda_final = 0.0;   // regularization at the end of the solve
+        int warm_closed_loop = 0;    // 1 if the closed-loop warm start was used (warm_start_feedback)
+    };
+    // Closed-loop warm start (Phase E): roll the shifted previous plan out from the measured state
+    // with the previous feedback gains, u = ubar + K (x - xbar), and use it if it is cheaper than
+    // the open-loop rollout of ubar. Default off (= the original open-loop warm start).
+    void setWarmStartFeedback(bool on) { warm_start_feedback_ = on; }
+    const SolveStats& lastSolveStats() const { return stats_; }
     int numThreads() const { return pool_ ? pool_->size() : 1; }
     
     // Finite difference configuration (DeepMind MJPC compatible)
@@ -141,6 +157,12 @@ private:
     double tolerance_;
     bool reset_regularization_ = true;
     std::unique_ptr<ilqr::ThreadPool> pool_;  // null = single-threaded
+    SolveStats stats_;
+    bool warm_start_feedback_ = false;
+    bool warm_pred_valid_ = false;     // previous plan's prediction for the new node 0 is known
+    Eigen::VectorXd warm_pred0_;       // = previous xbar[1] (solve() overwrites xbar_[0] with x0)
+    void warmStartClosedLoop(const Eigen::VectorXd& x0, const std::vector<Eigen::VectorXd>& x_ref,
+                             const std::vector<Eigen::VectorXd>& u_ref);
     void parallelFor(int begin, int end, const std::function<void(int, int)>& body);
     
     // Solver settings (configurable)

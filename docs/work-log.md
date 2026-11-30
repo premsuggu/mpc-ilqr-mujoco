@@ -803,3 +803,37 @@ So the walk is robust to a lighter body and a forward shove, but small realistic
 **Noise diagnostics (5 s, 0.5 m/s):** position noise only 0.002 -> falls 1.8 s; position noise 0.0005 (0.5 mm) -> falls 2.4 s; velocity noise only 0.02 -> falls 2.3 s; the anchor term stays small (median 2-11) until the fall. So it is not specifically phantom contact from position noise: the controller fails under *any* persistent state mismatch. In the perfect-model runs the measured state equals the plan's next state exactly (Phase 35 diagnosis: mismatch 0), so every solve gets a perfect warm start — one-off kicks were survivable, a mismatch at every step is not. The next phase must make the MPC robust to this: solver behaviour under a persistent warm-start mismatch (iterations, acceptance), closed-loop warm-start rollout with the previous gains (as in MJPC; ruled out before only because the mismatch was zero), delay compensation (predict the state one step ahead), and possibly softer contacts in the planner model.
 
 **Phase D verification:** all unit tests pass (incl. new `test_plant`), real-gravity suite ALL PASS with byte-identical trajectories (plant off is the old code path), default-plant 150-step walk byte-identical to the plain run.
+
+### Phase E (user-approved; 2026-11-30): robustness to plan / measurement mismatch
+
+**Solver diagnostics:** new `solver_stats.csv` per run (`MPC`, `iLQR::SolveStats`): mismatch |x_measured - previous plan's x[1]|, iterations, accepted line searches, smallest accepted alpha, warm-start cost (iteration-0 rollout from x0), final cost, final lambda (+ `warm_closed_loop`). Test `test_mpc_step` 1c. 3 s at 0.5 m/s (plant harness):
+
+| run | mismatch | warm / final cost | iterations / step |
+|---|---|---|---|
+| perfect plant | 0 | **1.00** | 3-4 |
+| velocity noise 0.02 | ~0.17 | **13-20x** | 11-16 |
+| position noise 0.0005 | 0.06-0.2 (1.1 around the first step) | 2-12x | 8-15 |
+| 1-step delay | 0.05-0.6, then grows to 22 (falling) | 2-6x | 7-14 |
+
+The open-loop warm start is the weak link: rolling the shifted controls out open-loop from a slightly-off measured state drifts far from the plan, so each solve starts 2-20x above its optimum and spends most of its 20-iteration budget on small steps (alpha ~0.005) repairing it; lambda climbs (1e-3 -> 1e1-1e3) as it degrades, then the robot falls.
+
+**Fix 1 — closed-loop warm start** (`ilqr_settings.warm_start_feedback`, default false; `iLQR::warmStartClosedLoop`): roll the shifted plan out with the previous gains, u_t = ubar_t + K_{t+1} (x_t - xbar_{t+1}) (node 0 uses the previous plan's x[1], kept as `warm_pred0_` because `solve()` overwrites xbar_[0] with x0), keep it if cheaper than the open-loop rollout; storing its controls in ubar_ makes iteration 0's open-loop re-rollout reproduce it exactly. Test `test_mpc_step` 5: perturbed measurement -> closed-loop used, warm cost 2.46 vs 2.53 open-loop; off -> open-loop only. Runs with it on: in progress.
+
+**Fix 1 results (3 s, 0.5 m/s, `warm_start_feedback: true`):** perfect plant unchanged (closed-loop never chosen when the mismatch is 0); **velocity noise 0.02: no fall** (tilt 3.5deg, as the perfect run; warm/final cost 15.6 -> 1.8, closed-loop chosen 78 % of steps); position noise 0.0005: still falls (2.2 s) although the warm start is now good (1.24x); 1-step delay: still falls (1.7 s).
+
+**Fix 2 — delay compensation** (`mpc.delay_compensation_steps`, default 0; main loop): the command computed at step k acts at k+d, so plan from the measured state predicted through the d commands in flight (`RobotUtils::predictThrough`, planner model, seeded from the live data) with the MPC reference clock at k+d (`MPC::setTimeIndex`). Test (`test_plant` 3): exact model + 2-step plant delay -> prediction at k == true plant state at k+2, bit for bit.
+**Noise model split:** `plant.qpos_joint_noise_std` (default < 0 = same as `qpos_noise_std`, unchanged behaviour): encoders are far more precise (~1e-4 rad) than a base-pose estimate (mm). Running: delay 1 + compensation 1; base-only 0.5 mm; joint-only 0.0005 rad; realistic mix (base 2 mm, joints 1e-4 rad, velocities 0.02).
+
+**Fix 2 + noise split results (3 s, 0.5 m/s, closed-loop warm start on):** 1-step delay **with** 1-step compensation: no fall, tilt 3.7deg, mismatch 0 (the prediction is exact with an exact model) — delay solved. Base-pose noise 0.5 mm only: no fall (tilt 5.3deg); joint noise 0.0005 rad only: no fall (4.7deg) — each alone is tolerated (both together failed at 2.2 s). Realistic mix (base 2 mm, joints 1e-4 rad, velocity 0.02): falls 1.7 s, mismatch 0.69 — the remaining sensitivity is base-pose noise at the mm level. Running: base 1 / 2 mm only and 1 mm + velocity noise (3 s); 10 s at 0.5 m/s with both fixes: delay, velocity noise, mass x1.1, friction x0.6, lateral push.
+
+**10 s validation at 0.5 m/s with both fixes (`warm_start_feedback`, `delay_compensation_steps` 1 where delayed):**
+| condition | before Phase E | with fixes |
+|---|---|---|
+| 1-step (10 ms) delay | fell 1.7 s | **passes** (x 4.10 / 4.19 m, tilt 3.7deg, slip 9.8 mm) |
+| mass x1.1 | fell 2.9 s | **passes** (tilt 4.6deg, height 2.8 cm) |
+| friction x0.6 | fell 3.1 s | **passes** (tilt 3.1deg, slip 5.4 mm) |
+| velocity noise 0.02 | fell 2.3 s | walks 8 s, falls at 7.97 s |
+| lateral push 150 N x 0.1 s | fell 5.45 s | unchanged (bit-identical run): the closed-loop warm start is never cheaper there; recovering needs stepping sideways, but `W_gait_xy` 3e4 pins each foothold to the reference -> needs adaptive (capture-point) foot placement |
+Base-pose noise boundary (3 s): 1 mm passes (tilt 6.2deg); 2 mm falls 2.8 s; 1 mm + joints 1e-4 + velocity 0.02 falls 2.2 s.
+
+**Verification (Phase E fixes, both default off):** all unit tests pass (`test_mpc_step` 1c, 5; `test_plant` 3); 150-step walk byte-identical (1 vs 9 threads and vs the committed run); real-gravity suite ALL PASS with byte-identical trajectories.

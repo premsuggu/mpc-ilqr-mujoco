@@ -59,6 +59,10 @@ bool MPC::stepOnce(const Eigen::VectorXd& x_measured, Eigen::VectorXd& u_apply) 
 #ifdef ENABLE_PROFILING
         auto t_warm_start = std::chrono::steady_clock::now();
 #endif
+        // Plan/measurement mismatch: 0 in a perfect-model run (the measured state is the previous
+        // plan's prediction); the realism tests (Phase 35, Phase D/E) make it nonzero.
+        last_mismatch_ = (has_prev_solution_ && prev_xbar_.size() > 1)
+                             ? (x_measured - prev_xbar_[1]).norm() : 0.0;
         if (has_prev_solution_) {
             ilqr_.initializeWithReference(x_measured, x_ref_window_, u_ref_window_, height_ref_window_, &prev_xbar_, &prev_ubar_);
         } else {
@@ -317,6 +321,12 @@ void MPC::enableOptimalTrajectoryLogging(const std::string& base_path) {
     } else {
         std::cerr << "Failed to open cost breakdown file: " << cost_filename << std::endl;
     }
+    // Per-solve solver diagnostics (Phase 35, Phase E)
+    solver_stats_file_.open(base_path + "/solver_stats.csv", std::ios::out | std::ios::trunc);
+    if (solver_stats_file_.is_open()) {
+        solver_stats_file_ << "step,time_sec,mismatch,iterations,accepted,alpha_min,cost_warm,cost_final,lambda,warm_closed_loop"
+                           << std::endl;
+    }
     // Same terms summed over the whole planned horizon (+ terminal); columns add up to total_cost
     std::string horizon_filename = base_path + "/cost_breakdown_horizon.csv";
     horizon_breakdown_file_.open(horizon_filename, std::ios::out | std::ios::trunc);
@@ -384,6 +394,13 @@ void MPC::logAppliedOptimal(const Eigen::VectorXd& x_applied, const Eigen::Vecto
         }
         cost_breakdown_file_ << std::endl;
     }
+    if (solver_stats_file_.is_open()) {
+        const auto& st = ilqr_.lastSolveStats();
+        solver_stats_file_ << t_idx_ << "," << (t_idx_ * dt_) << "," << last_mismatch_ << ","
+                           << st.iterations << "," << st.accepted << "," << st.alpha_min << ","
+                           << st.cost_warm << "," << st.cost_final << "," << st.lambda_final << ","
+                           << st.warm_closed_loop << std::endl;
+    }
     if (horizon_breakdown_file_.is_open()) {
         static const char* kHTerms[] = {"posture", "control", "joint_vel", "height", "velocity", "upright",
                                         "balance", "pelvis_feet", "walk", "foot_anchor", "gait", "terminal"};
@@ -413,6 +430,10 @@ void MPC::finalizeOptimalTrajectoryLog() {
     if (horizon_breakdown_file_.is_open()) {
         horizon_breakdown_file_.flush();
         horizon_breakdown_file_.close();
+    }
+    if (solver_stats_file_.is_open()) {
+        solver_stats_file_.flush();
+        solver_stats_file_.close();
     }
     std::cout << "Optimal trajectory logs finalized: " << trajectory_base_path_
               << "/q_optimal.csv, u_optimal.csv, and cost_breakdown.csv" << std::endl;

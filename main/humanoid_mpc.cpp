@@ -4,6 +4,7 @@
 #include "ilqr/config.hpp"
 #include "ilqr/plant.hpp"
 #include <memory>
+#include <deque>
 #include "rerun/rerun_logger.hpp"
 #include <iostream>
 #include <chrono>
@@ -124,6 +125,7 @@ int main(int argc, char** argv) {
         int n = config.mpc.ilqr_settings.num_threads;
         if (n <= 0) n = ilqr::ThreadPool::hardwareThreads();
         mpc.setNumThreads(n);
+        mpc.setWarmStartFeedback(config.mpc.ilqr_settings.warm_start_feedback);
         std::cout << "iLQR worker threads: " << mpc.numThreads() << std::endl;
     }
     std::cout << "iLQR iterations per solve: " << config.mpc.ilqr_settings.max_iterations
@@ -252,6 +254,10 @@ void runSimulation(RobotUtils& robot, MPC& mpc, const Config& config, RerunLogge
     // (delayed) command and any pushes, and its TRUE state is logged to q_plant.csv (the planner's
     // q_optimal.csv then holds the measured states). With default settings this reproduces the
     // plain run byte for byte.
+    // Delay compensation (Phase 35 E): commands sent but not yet applied, oldest first.
+    const int delay_comp = config.mpc.delay_compensation_steps;
+    std::deque<Eigen::VectorXd> in_flight;
+
     std::unique_ptr<Plant> plant;
     std::ofstream plant_log;
     std::vector<mjtNum> plant_state;
@@ -289,6 +295,14 @@ void runSimulation(RobotUtils& robot, MPC& mpc, const Config& config, RerunLogge
             robot.setState(x_current);
         } else {
             robot.getState(x_current);
+        }
+        if (delay_comp > 0) {
+            // The command computed now acts delay_comp steps from now; until then the commands in
+            // flight act. Plan from the state predicted through them (planner model, rollout
+            // seeded from the live data), on the reference clock of the time the command acts.
+            const Eigen::VectorXd x_pred = robot.predictThrough(x_current, in_flight);
+            if (x_pred.allFinite()) x_current = x_pred;
+            mpc.setTimeIndex(step + delay_comp);
         }
 
         if (!x_current.allFinite()) {
@@ -390,6 +404,10 @@ void runSimulation(RobotUtils& robot, MPC& mpc, const Config& config, RerunLogge
             rerun_logger->logTorques(u_apply, torque_limits, joint_names);
         }
 
+        if (delay_comp > 0) {
+            in_flight.push_back(u_apply);
+            if ((int)in_flight.size() > delay_comp) in_flight.pop_front();
+        }
         if (plant) {
             plant->step(u_apply, step, config.mpc.dt, physics_steps_per_mpc);
         } else {

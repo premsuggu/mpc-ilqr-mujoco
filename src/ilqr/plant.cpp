@@ -46,18 +46,22 @@ Eigen::VectorXd Plant::trueState() const {
 
 Eigen::VectorXd Plant::measure() {
     Eigen::VectorXd x = trueState();
-    if (s_.qpos_noise_std <= 0.0 && s_.qvel_noise_std <= 0.0) return x;
+    const double joint_std = s_.qpos_joint_noise_std < 0.0 ? s_.qpos_noise_std : s_.qpos_joint_noise_std;
+    if (s_.qpos_noise_std <= 0.0 && joint_std <= 0.0 && s_.qvel_noise_std <= 0.0) return x;
     const mjModel* m = robot_.model();
     std::normal_distribution<double> nq(0.0, s_.qpos_noise_std), nv(0.0, s_.qvel_noise_std);
     if (s_.qpos_noise_std > 0.0) {
-        // Floating base (free joint first): position + small body-frame rotation; joints additive.
+        // Floating base (free joint first): position + small body-frame rotation.
         for (int i = 0; i < 3; ++i) x(i) += nq(rng_);
         mjtNum quat[4] = {x(3), x(4), x(5), x(6)};
         mjtNum rotvec[3] = {nq(rng_), nq(rng_), nq(rng_)};
         mju_quatIntegrate(quat, rotvec, 1.0);
         mju_normalize4(quat);
         for (int i = 0; i < 4; ++i) x(3 + i) = quat[i];
-        for (int i = 7; i < m->nq; ++i) x(i) += nq(rng_);
+    }
+    if (joint_std > 0.0) {
+        std::normal_distribution<double> nj(0.0, joint_std);
+        for (int i = 7; i < m->nq; ++i) x(i) += nj(rng_);
     }
     if (s_.qvel_noise_std > 0.0) {
         for (int i = 0; i < m->nv; ++i) x(m->nq + i) += nv(rng_);

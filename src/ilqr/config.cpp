@@ -56,6 +56,7 @@ Config loadConfigFromFile(const std::string& filepath) {
             ps.friction_scale = p["friction_scale"].as<double>(1.0);
             ps.qpos_noise_std = p["qpos_noise_std"].as<double>(0.0);
             ps.qvel_noise_std = p["qvel_noise_std"].as<double>(0.0);
+            ps.qpos_joint_noise_std = p["qpos_joint_noise_std"].as<double>(-1.0);
             ps.control_delay_steps = p["control_delay_steps"].as<int>(0);
             ps.seed = p["seed"].as<unsigned>(1);
             if (ps.mass_scale <= 0.0 || ps.friction_scale <= 0.0 || ps.qpos_noise_std < 0.0 ||
@@ -87,6 +88,10 @@ Config loadConfigFromFile(const std::string& filepath) {
         config.mpc.gravity = mpc_node["gravity"].as<std::vector<double>>();
         config.mpc.sim_steps = mpc_node["sim_steps"].as<int>();
         config.mpc.contact_impratio = mpc_node["contact_impratio"].as<double>();
+        config.mpc.delay_compensation_steps = mpc_node["delay_compensation_steps"].as<int>(0);
+        if (config.mpc.delay_compensation_steps < 0) {
+            throw std::runtime_error("mpc.delay_compensation_steps must be >= 0");
+        }
         config.mpc.control_reference = mpc_node["control_reference"].as<std::string>("zero");
         if (config.mpc.control_reference != "zero" && config.mpc.control_reference != "joint_position") {
             throw std::runtime_error("mpc.control_reference must be \"zero\" or \"joint_position\"");
@@ -147,6 +152,7 @@ Config loadConfigFromFile(const std::string& filepath) {
             config.mpc.ilqr_settings.initial_regularization = solver_node["initial_regularization"].as<double>();
             config.mpc.ilqr_settings.reset_regularization = solver_node["reset_regularization"].as<bool>(true);
             config.mpc.ilqr_settings.num_threads = solver_node["num_threads"].as<int>(0);
+            config.mpc.ilqr_settings.warm_start_feedback = solver_node["warm_start_feedback"].as<bool>(false);
             config.mpc.ilqr_settings.max_iterations = solver_node["max_iterations"].as<int>();
             config.mpc.ilqr_settings.tolerance = solver_node["tolerance"].as<double>();
             config.mpc.ilqr_settings.reg_min = solver_node["reg_min"].as<double>();
