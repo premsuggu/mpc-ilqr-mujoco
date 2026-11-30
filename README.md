@@ -4,9 +4,33 @@
 
 A cross-platform implementation of Model Predictive Control for humanoid robots using MuJoCo physics simulation and iterative Linear Quadratic Regulator (iLQR) optimization.
 
-![Unitree H1 walking at 0.5 m/s with iLQR MPC](results/walk_h1.gif)
+## 🎬 What the MPC Produces
 
-![Unitree H1 holding a T-pose](results/T_h1.gif)
+### Walking at 0.5 m/s — Unitree H1, real gravity
+
+<p align="center">
+  <img src="results/walk_h1.gif" width="720" alt="Unitree H1 walking at 0.5 m/s, every joint torque computed online by the iLQR MPC">
+  <br>
+  <em>All 19 joint torques are optimized online by the iLQR MPC every 10 ms (0.7 s look-ahead, full MuJoCo contact
+  dynamics), tracking a kinematic gait reference; nothing is played back open-loop. Rendered from the run below.</em>
+</p>
+
+| Run (10 s, config `tests/investigation/walking/config_h1_linefeet_walk_v050.yaml`) | |
+|---|---|
+| Distance walked | 4.10 m (reference 4.19 m) |
+| Gait | 30 cm steps every 0.6 s (0.2 s double / 0.4 s single support), 14 steps, foot lift ≥ 4.3 cm |
+| Torso tilt (max) | 3.0° |
+| Pelvis height error (max) | 1.8 cm |
+| Foot slip while in contact (max) | 7.4 mm |
+| Computation | ~0.22 s per 10 ms control step on 9 threads (the GIF is a replay at real-time speed, not computed live) |
+
+### Balance — T-pose
+
+<p align="center">
+  <img src="results/T_h1.gif" width="560" alt="Unitree H1 holding an arms-out T-pose under MPC">
+  <br>
+  <em>Holding an arms-out posture at real gravity: the shifted mass is balanced by the same MPC (capture-point balance, stance-foot anchoring).</em>
+</p>
 
 ## ✅ Current Results (Unitree H1, real gravity, 10 ms control step)
 
@@ -398,7 +422,7 @@ WAYLAND_DISPLAY= python simulate.py --traj tests/investigation/walking/results_l
 ```bash
 WAYLAND_DISPLAY= MUJOCO_GL=glfw python tests/tools/render_gif.py \
     tests/investigation/walking/results_linefeet_walk_v050/q_optimal.csv results/walk_h1.gif \
-    --start 0.5 --end 10 --azimuth 125 --elevation -12 --distance 3.4
+    --start 0.5 --end 10 --width 720 --height 450 --azimuth 125 --elevation -10 --distance 3.0 --colors 256
 ```
 
 ### 4.1 Debug QACC Instability (NaN/Inf/Huge Warnings)
@@ -547,7 +571,7 @@ mujoco_mpc/
 ├── results/                      # Generated simulation results
 │   ├── q_optimal.csv             # Optimal state trajectory
 │   ├── u_optimal.csv             # Optimal control sequence
-│   ├── walk_h1.gif               # Walking demo (0.5 m/s)
+│   ├── walk_h1.gif               # Walking demo (0.5 m/s, rendered with tests/tools/render_gif.py)
 │   └── T_h1.gif, stands.gif      # Standing / T-pose demos
 ├── tests/                        # Unit tests (tests/ilqr), regression suite (tests/regression),
 │                                 # tools (evaluate_run.py, make_gait_ref.py, render_gif.py)
