@@ -885,3 +885,41 @@ So the hand-coded foot-placement offset (method A, both forms, ramped) does not 
   - Phase B timing bars;
   - a redrawn control-loop diagram (matplotlib; the old `docs/mpc_flow.png` had wrong arrows and predates Phases 30-35; it is left untouched, no longer referenced).
 - **Not compiled:** there is no LaTeX engine on this machine.
+
+### Report v2: beginner tutorial + robustness visuals (2026-12-02; user: "show the fixes with visuals and plots", "explain from the ground up for beginners", layout: keep IEEE two-column)
+
+`docs/report.tex` rewritten as a ground-up tutorial (12 pages, IEEE two-column). It now builds: `tectonic` was installed into the `humanoid-mpc` env from conda-forge with the user's approval. Build with `cd docs && tectonic report.tex`; a built copy is at `docs/report.pdf`.
+
+**Structure:**
+1. State and quaternions; MuJoCo as $f(x,u)$; optimal control; receding horizon.
+2. LQR derived via Bellman/Riccati, then iLQR step by step with simplified code (FD linearization, backward pass, line search, regularization reset).
+3. Cost terms with intuition (norm shapes, capture-point pendulum).
+4. Line feet and the gait reference; results.
+5. Software (YAML, loop, parallel solver); debugging lessons.
+6. Robustness, with a section per fix.
+7. Build-your-own recipe; glossary.
+
+**Text corrections against the code:** the line search accepts the first α whose cost strictly decreases (not an Armijo test); the capture point uses the pelvis velocity with T = 0.2 s.
+
+**New figures** (`tests/tools/make_report_figures.py`, from runs in `tests/investigation/walking/{realism,phaseE}`; each pair differs only in the fix under test):
+
+| Figure | Content |
+|---|---|
+| `fix_warmstart` | `diag_qvel` vs `fb_qvel`: warm/final cost (median over the first 2 s: 14.9x → 2.2x, closed-loop chosen at 77 % of steps), iterations, tilt |
+| `fix_delay` + `fix_delay_strip` | `diag_delay1` / `fb_delay1` / `fbdc_delay1`: mismatch and tilt (compensated mismatch exactly 0), frames |
+| `fix_push_strip` + `fix_push` | `proto/C0_pushm30` vs `C1_pushm30`: front-view frames with a push arrow; lateral pelvis and feet |
+| `fix_model_error` | mass x1.1 and friction x0.6, before / after |
+
+- Schematics: `delay_timeline`, `concept_mpc`, `concept_cp`, `concept_norms`.
+- Table: push survival grid (6 pushes x 6 settings) from the Phase E protocol.
+
+**Correction to the push story.** In the recovering run (`W_gait_xy` 1e4), the swing foot lands within 1 cm of its planned spot. The ~10 cm inward jump in the left-foot trace is the *stance* foot rolling under the push, in both runs. So the traces do not show the "MPC steps out to recover" mechanism hypothesised in Phase E. Why the softer foothold weight survives more pushes is still open, and the report says so.
+
+## TODO.md and repo cleanup (2026-12-02)
+
+- Added `TODO.md` (repo root): open work in priority order (soft landings, speed toward real time, disturbance/sensor robustness, new capabilities, housekeeping). Keep it updated as items close.
+- Cleanup, per the user's rule: keep every result/run output (regenerable redundancy is fine) and remove only scripts/configs that are no longer useful.
+  - Untracked scripts removed: `tests/investigation/walking/analyze.py` (Phase 21-era flat-foot divergence hypotheses, long resolved); `robustness/contact_slip.py` and `robustness/slip_analysis.py` (superseded by `tests/tools/evaluate_run.py --contact`); `robustness/mkcfg.py` (one-off config generator, its configs are kept); `robustness/run.sh` (duplicate of `phaseE/proto/run_pool.sh`, which is kept).
+  - Tracked configs removed (still in git history): `tests/investigation/walking/config_h1_walking_{tuned,longhorizon}.yaml` (old flat-foot walking), `tests/regression/standing/config_h1_normal_gravity_tuned.yaml`, `tests/regression/tpose/config_h1_tpose_normal_gravity_{tuned,v2}.yaml` (replaced by `tests/regression/realg/`).
+  - `docs/figures/mpc_flow.png` removed (the report uses `mpc_flow.pdf`); `make_report_figures.py` no longer writes it.
+  - Kept: `tests/exploration/crocoddyl/` (Phase 14 scripts, possibly useful for a revisit), all results directories.

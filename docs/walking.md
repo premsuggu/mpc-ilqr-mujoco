@@ -74,8 +74,9 @@ const double s = double(t_abs - start + 1) / double(len + 1);   // 0..1 through 
 return refFootZ(ee, start - 1) + robot_.getGaitStepHeight() * std::sin(M_PI * s);
 ```
 
-Validated weights (`config_h1_linefeet_walk_v010.yaml`): `W_gait` 1e4, `W_gait_xy` **1e4** (Phase 35 E; 3e4 pinned
-the footholds so tightly that the robot could not step to recover from a sideways push),
+Validated weights (`config_h1_linefeet_walk_v010.yaml`): `W_gait` 1e4, `W_gait_xy` **1e4** (Phase 35 E: survives 3/6 sideways pushes vs
+1/6 at 3e4; the traces show no obvious recovery step, so why it helps is still open, see the
+2026-12-02 work-log entry),
 `W_foot_anchor` 1e4, `w_balance` 3000, `W_upright` 400, `R_control` 1e-4, **horizon 70 (0.7 s)**
 for every speed 0.10-0.6 m/s: the horizon must contain the next touchdown (0.6 s steps);
 horizon 50 falls at >= 0.4 m/s. Other speeds: generate a reference with `--speed` and point a
